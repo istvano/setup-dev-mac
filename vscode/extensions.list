@@ -29,8 +29,8 @@ openai.chatgpt@26.5818.21641   # Codex, OpenAI's coding agent; pairs with the co
 saoudrizwan.claude-dev@4.1.10  # Cline; pairs with the npm:cline CLI in mise's config. Not the deprecated brew formula (ADR-044).
 
 # --- Remote and container development ----------------------------------------
-ms-vscode-remote.remote-containers@0.467.0    # Devcontainer client; the reason dev.Brewfile installs VS Code.
-ms-vscode-remote.remote-ssh@0.125.2026081318  # Edit over SSH on Lima VMs and remote hosts. Pack: adds remote-ssh-edit and ms-vscode.remote-explorer.
+ms-vscode-remote.remote-containers@0.484.0    # Devcontainer client; the reason dev.Brewfile installs VS Code.
+ms-vscode-remote.remote-ssh@0.129.2026100915  # Edit over SSH on Lima VMs and remote hosts. Pack: adds remote-ssh-edit and ms-vscode.remote-explorer.
 ms-azuretools.vscode-docker@2.0.0             # Dockerfile and Compose editing. Depends on ms-azuretools.vscode-containers, which does the work since 2.0.
 
 # --- Kubernetes ---------------------------------------------------------------
@@ -45,15 +45,15 @@ dbaeumer.vscode-eslint@3.0.34        # JavaScript and TypeScript linting.
 esbenp.prettier-vscode@12.4.0        # Formatter for web and Markdown files.
 
 # --- Markup and data ----------------------------------------------------------
-redhat.vscode-yaml@1.25.2026082008 # YAML validation and schema completion for workflows and manifests.
-redhat.vscode-xml@0.29.2026081308  # XML and XSD editing.
+redhat.vscode-yaml@2.1.2026112008  # YAML validation and schema completion for workflows and manifests.
+redhat.vscode-xml@0.30.2026112808  # XML and XSD editing.
 
 # --- Build and version control ------------------------------------------------
 ms-vscode.makefile-tools@0.13.37 # Makefile targets; this repository uses just, other projects use make.
-eamodio.gitlens@2026.8.190513    # Blame, history and range navigation. Prompts for a GitKraken account for its paid features; the free feature set needs no sign-in.
+eamodio.gitlens@2026.11.260409   # Blame, history and range navigation. Prompts for a GitKraken account for its paid features; the free feature set needs no sign-in.
 
 # --- Appearance ---------------------------------------------------------------
-vscode-icons-team.vscode-icons@12.19.0 # File-explorer icons. Independent of the terminal Nerd Font glyphs.
+vscode-icons-team.vscode-icons@13.0.0  # File-explorer icons. Independent of the terminal Nerd Font glyphs.
 
 # --- Recommended, not installed ----------------------------------------------
 # These mirror gates that ./script/test already runs, so enabling them makes the

@@ -32,7 +32,8 @@ STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/security-ai-workstation"
 #                 is reported rather than treated as a hard failure
 SETTINGS=(
   # --- Security and privacy -------------------------------------------------
-  "security|system|/Library/Preferences/com.apple.SoftwareUpdate|AutomaticCheckEnabled|bool|true"
+  # AutomaticCheckEnabled is not declared: unset means macOS checks automatically, and the
+  # operator chose not to write it (ADR-058). script/hardening-check still fails it if off.
   "security|system|/Library/Preferences/com.apple.SoftwareUpdate|AutomaticDownload|bool|true"
   "security|system|/Library/Preferences/com.apple.SoftwareUpdate|CriticalUpdateInstall|bool|true"
   "security|system|/Library/Preferences/com.apple.SoftwareUpdate|ConfigDataInstall|bool|true"
@@ -44,7 +45,6 @@ SETTINGS=(
   "security|user|com.apple.lookup.shared|LookupSuggestionsDisabled|bool|true"
   "security|tcc|com.apple.Safari|UniversalSearchEnabled|bool|false"
   "security|tcc|com.apple.Safari|AutoOpenSafeDownloads|bool|false"
-  "security|tcc|com.apple.Safari|ShowFullURLInSmartSearchField|bool|true"
   # Disk-image verification stays on; declared so it cannot drift silently.
   "security|user|com.apple.frameworks.diskimages|skip-verify|bool|false"
 

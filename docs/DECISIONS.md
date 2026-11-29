@@ -2931,6 +2931,14 @@ reads `jq`, already in `core`, and handles both GNU and BSD `stat`.
 that the zsh and fish git sets are identical. fish is therefore needed by the test; CI
 installs it, and `REQUIRE_LINTERS=1` makes its absence a failure.
 
+**Amendment, 2026-11-29: the proxy helpers are removed from the Mac.** Reviewing the first
+`chezmoi diff` that would have installed them, the operator declined `proxyon` /
+`proxyoff` on this machine. `proxy.zsh`, `functions/proxy{on,off}.fish` and
+`executable_proxy-settings` are deleted, `~/.zshrc` sources only `git-aliases.zsh`, and
+`tests/shell-helpers.sh` keeps the git-set comparison and fails if any of the four files
+returns. fish is no longer needed by the test, so CI stops installing it. The helpers stay
+in setup-dev-linux-wsl; Java 25 and the git shortcuts are unchanged.
+
 ## ADR-057: The terminal palette is Solarized Light on every machine
 
 **Status:** accepted. Supersedes the Catppuccin palette choice recorded earlier.
@@ -2947,3 +2955,20 @@ appearance, so the earlier Ghostty `dark:`/`light:` pair is gone.
   tones and brightWhite matches the background, so brightening bold text would hide it.
 
 Earlier ADR text that mentions Catppuccin is history and is left as written.
+
+## ADR-058: Two macOS defaults are no longer declared
+
+**Status:** accepted.
+
+On 2026-11-29, reviewing the first `chezmoi diff` after the repository moved, the operator
+declined the two settings `script/macos-defaults` would have written on this Mac:
+
+- `/Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled`. It was unset, and
+  unset is macOS's default, which checks for updates automatically (Apple's device
+  management reference gives the default as true). Writing it explicitly needed sudo and
+  changed nothing in practice. It is no longer declared. `script/hardening-check` treats
+  unset as the default and passes it, and still fails an explicit 0. The three other
+  SoftwareUpdate keys (automatic download, critical and configuration-data installs) stay
+  declared and checked.
+- `com.apple.Safari ShowFullURLInSmartSearchField`. A display preference, not a protection,
+  so it is the operator's to choose. It is no longer declared.

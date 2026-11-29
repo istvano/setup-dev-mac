@@ -278,8 +278,7 @@ fzf and Atuin — and neither installs a plugin manager. `~/.config/fish` is onl
 written when fish is selected.
 
 Both also carry the same git shortcuts (`gst`, `gco`, `gcmsg` and the rest of the oh-my-zsh
-names, as zsh aliases and fish abbreviations) and `proxyon` / `proxyoff`, which set and
-restore the proxy variables from a private `~/.config/proxy/proxy.local.json` (ADR-056).
+names, as zsh aliases and fish abbreviations; ADR-056).
 
 ## Shell history
 
