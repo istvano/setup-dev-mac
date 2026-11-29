@@ -129,6 +129,10 @@ for key in AutomaticCheckEnabled AutomaticDownload CriticalUpdateInstall ConfigD
   value="$(defaults read /Library/Preferences/com.apple.SoftwareUpdate "$key" 2>/dev/null || echo unset)"
   if [[ "$value" == "1" ]]; then
     pass "SoftwareUpdate $key: enabled"
+  elif [[ "$key" == AutomaticCheckEnabled && "$value" == unset ]]; then
+    # Unset is macOS's default, which checks automatically; macos-defaults no longer
+    # writes this key (ADR-058). Explicitly off still fails.
+    pass "SoftwareUpdate $key: unset (macOS default: on)"
   else
     fail "SoftwareUpdate $key: $value"
   fi
