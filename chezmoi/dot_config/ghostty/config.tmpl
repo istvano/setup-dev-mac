@@ -26,7 +26,9 @@ theme = iTerm2 Solarized Light
 # and brightWhite matches the background, so promoting bold text to them would hide it.
 window-padding-x = 8
 window-padding-y = 6
-window-save-state = never
+# Reopen the previous session's windows and tabs on relaunch (Ghostty's default), the
+# operator's choice on 2026-11-29 over the earlier `never`.
+window-save-state = default
 
 # A memory bound per terminal surface, in BYTES. 50 MB.
 #

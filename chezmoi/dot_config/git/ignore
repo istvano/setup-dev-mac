@@ -43,3 +43,7 @@ __pycache__/
 # when a match really should be committed, use `git add -f <path>`.
 *.pem
 *.key
+
+# Claude Code's per-project scratch record of the files it wrote. Local state, never
+# meant for a commit.
+**/.claude/.cc-writes/

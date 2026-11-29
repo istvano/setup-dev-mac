@@ -2931,6 +2931,14 @@ reads `jq`, already in `core`, and handles both GNU and BSD `stat`.
 that the zsh and fish git sets are identical. fish is therefore needed by the test; CI
 installs it, and `REQUIRE_LINTERS=1` makes its absence a failure.
 
+**Amendment, 2026-11-29: the proxy helpers are removed from the Mac.** Reviewing the first
+`chezmoi diff` that would have installed them, the operator declined `proxyon` /
+`proxyoff` on this machine. `proxy.zsh`, `functions/proxy{on,off}.fish` and
+`executable_proxy-settings` are deleted, `~/.zshrc` sources only `git-aliases.zsh`, and
+`tests/shell-helpers.sh` keeps the git-set comparison and fails if any of the four files
+returns. fish is no longer needed by the test, so CI stops installing it. The helpers stay
+in setup-dev-linux-wsl; Java 25 and the git shortcuts are unchanged.
+
 ## ADR-057: The terminal palette is Solarized Light on every machine
 
 **Status:** accepted. Supersedes the Catppuccin palette choice recorded earlier.
