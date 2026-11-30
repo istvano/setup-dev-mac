@@ -905,10 +905,26 @@ claude mcp add --transport http test https://example.com/mcp
 3. **Allowlist it** in `mcp/managed-settings.json`. Which key depends on how it
    runs: a direct stdio server uses `serverCommand` with the exact pinned
    command; a ToolHive-managed server uses `serverUrl` with its fixed loopback
-   port. Never `serverName` — it is a label the user assigns, so any server can
+   port; a first-party remote server uses `serverUrl` with its exact HTTPS URL
+   (Atlassian). Never `serverName` — it is a label the user assigns, so any server can
    claim it. `tests/mcp-policy.sh` rejects an unpinned spec, a `serverName`
-   allowlist entry and a wildcard loopback port.
+   allowlist entry and a wildcard loopback port or a wildcard in any other URL.
 4. **Apply and verify**, then restart the agent.
+
+**Moving Atlassian off `mcp-remote` (ADR-059).** The repository deletes nothing in your
+home, so do this once per machine:
+
+```bash
+claude mcp remove atlassian        # the old mcp-remote entry, in the scope it was added
+claude mcp add --transport http -s user atlassian https://mcp.atlassian.com/v2/mcp
+claude mcp login atlassian
+rm -rf ~/.mcp-auth                 # only after the login works
+```
+
+`~/.mcp-auth` also holds the sign-ins of any other client that uses mcp-remote, such as
+Claude Desktop or Cursor, so delete it only if nothing else on this machine uses mcp-remote.
+Deleting the files does not revoke the old grant at Atlassian: revoke the old mcp-remote
+authorization under Connected apps in your Atlassian account settings.
 
 Because `serverCommand` matches every argument in order, the pinned command is
 the only form that will load. A bumped version is a deliberate edit to a file

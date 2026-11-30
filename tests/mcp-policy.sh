@@ -109,6 +109,14 @@ for index, entry in enumerate(allowed):
                 f"{where}: wildcard loopback port allows any local listener; "
                 "run the server with `thv run --proxy-port <port>` and pin it"
             )
+        elif not loopback and "*" in value:
+            # A wildcard anywhere (scheme, host, port or path) widens the allowlist past the
+            # one endpoint that was reviewed: `https://*.example.com/*` admits every
+            # subdomain, including one an attacker can register or take over.
+            errors.append(
+                f"{where}: wildcard in a non-loopback serverUrl allows endpoints that were "
+                "never reviewed; pin the exact URL"
+            )
         continue
 
     if not isinstance(value, list) or not value or not all(isinstance(a, str) for a in value):
@@ -182,6 +190,50 @@ if python3 -c "$VALIDATOR" "$fixture" >/dev/null 2>&1; then
   echo 'The fixture contains a serverName entry, a plaintext http URL, a wildcard' >&2
   echo 'port, two unpinned resolver specs and an unknown key. If this passes, the' >&2
   echo 'checks are not running and the real policy is unverified too.' >&2
+  exit 1
+fi
+
+# The wildcard rule, one bad entry per run. The fixture above already fails for several other
+# reasons, so it cannot show that this rule fires: each of these has exactly one defect, and
+# a pass would mean a `*` in a non-loopback serverUrl is accepted.
+for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
+  printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "%s"}], "deniedMcpServers": []}\n' \
+    "$bad_url" >"$fixture"
+  if wildcard_err="$(python3 -c "$VALIDATOR" "$fixture" 2>&1 >/dev/null)"; then
+    echo "The MCP validator accepted a wildcard serverUrl: $bad_url" >&2
+    exit 1
+  fi
+  grep -qF 'wildcard' <<<"$wildcard_err" || {
+    echo "The MCP validator rejected $bad_url, but not for being a wildcard:" >&2
+    echo "$wildcard_err" >&2
+    exit 1
+  }
+done
+
+# The plaintext-http rule, one defect: an http URL on the real host, nothing else wrong.
+printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "http://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' >"$fixture"
+if http_err="$(python3 -c "$VALIDATOR" "$fixture" 2>&1 >/dev/null)"; then
+  echo "The MCP validator accepted a plaintext http serverUrl." >&2
+  exit 1
+fi
+grep -qF 'plaintext http' <<<"$http_err" || {
+  echo "The MCP validator rejected the http serverUrl, but not for being plaintext http:" >&2
+  echo "$http_err" >&2
+  exit 1
+}
+
+# Atlassian is allowed by URL, exactly, and without the mcp-remote bridge (see ADR-059).
+python3 - "$POLICY" <<'PY'
+import json
+import sys
+
+policy = json.load(open(sys.argv[1]))
+entry = policy["allowedMcpServers"][4]
+if entry != {"serverUrl": "https://mcp.atlassian.com/v2/mcp"}:
+    sys.exit(f"allowedMcpServers[4] must be the Atlassian v2 serverUrl, got {entry!r}")
+PY
+if grep -q 'mcp-remote' "$POLICY"; then
+  echo "$POLICY still names mcp-remote; Atlassian is allowed by serverUrl." >&2
   exit 1
 fi
 

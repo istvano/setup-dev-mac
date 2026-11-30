@@ -290,6 +290,10 @@ while IFS=$'\t' read -r registry package pinned; do
   case "$registry" in
     npm) url="https://registry.npmjs.org/${package//\//%2F}" ;;
     pypi) url="https://pypi.org/pypi/$package/json" ;;
+    url)
+      printf 'not checked: %s (%s)\n' "$package" 'remote URL, no version pin'
+      continue
+      ;;
     *) continue ;;
   esac
   latest_version="$(curl -fsS --max-time 20 "$url" 2>/dev/null |
@@ -320,6 +324,11 @@ root = pathlib.Path(sys.argv[1])
 # decides the registry. tests/mcp-policy.sh already guarantees the version is present.
 settings = json.loads((root / "mcp" / "managed-settings.json").read_text())
 for entry in settings.get("allowedMcpServers", []):
+    if "serverUrl" in entry:
+        # A remote endpoint has no version to pin or to compare, so there is nothing to
+        # resolve; the loop below says so rather than skipping it in silence.
+        print(f"url\t{entry['serverUrl']}\t")
+        continue
     command = entry.get("serverCommand") or []
     registry = {"npx": "npm", "uvx": "pypi"}.get(command[0] if command else "")
     if not registry:
