@@ -210,7 +210,7 @@ for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
   }
 done
 
-# Atlassian is allowed by URL, exactly, and without the mcp-remote bridge (see ADR-029).
+# Atlassian is allowed by URL, exactly, and without the mcp-remote bridge (see ADR-059).
 python3 - "$POLICY" <<'PY'
 import json
 import sys
