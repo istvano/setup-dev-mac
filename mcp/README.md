@@ -58,11 +58,11 @@ Versions were checked against npm and PyPI on 2026-08-15. Every entry is pinned,
 
 | Entry | Provenance | Notes |
 |---|---|---|
-| `@upstash/context7-mcp@4.0.2` | Upstash | Library documentation lookup. Read-only. |
-| `mcp-server-fetch@2026.7.10` | Anthropic reference (PyPI) | URL retrieval. Read-only. |
-| `mcp-server-git@2026.7.10` | Anthropic reference (PyPI) | Launched with no `--repository`, so the repository is chosen per call rather than pinned into this file. Adding `--repository <path>` here would scope it to one checkout, at the cost of a machine-specific absolute path in a committed file. |
-| `@modelcontextprotocol/server-sequential-thinking@2026.7.4` | Anthropic reference | Reasoning aid. No I/O. |
-| `mcp-remote@0.1.38 https://mcp.atlassian.com/v1/sse` | Atlassian, proxied | Jira and Confluence. |
+| `@upstash/context7-mcp@4.9.1` | Upstash | Library documentation lookup. Read-only. |
+| `mcp-server-fetch@2026.11.27` | Anthropic reference (PyPI) | URL retrieval. Read-only. |
+| `mcp-server-git@2026.11.27` | Anthropic reference (PyPI) | Launched with no `--repository`, so the repository is chosen per call rather than pinned into this file. Adding `--repository <path>` here would scope it to one checkout, at the cost of a machine-specific absolute path in a committed file. |
+| `@modelcontextprotocol/server-sequential-thinking@2.2.0` | Anthropic reference | Reasoning aid. No I/O. |
+| `mcp-remote@0.17.2 https://mcp.atlassian.com/v1/sse` | Atlassian, proxied | Jira and Confluence. |
 | `slack-mcp-server@1.3.0` | **Third party** | See the warning below. |
 
 **Jira goes through Atlassian's own remote server.** `mcp-remote` is only a stdio-to-SSE
