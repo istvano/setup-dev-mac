@@ -2972,3 +2972,64 @@ declined the two settings `script/macos-defaults` would have written on this Mac
   declared and checked.
 - `com.apple.Safari ShowFullURLInSmartSearchField`. A display preference, not a protection,
   so it is the operator's to choose. It is no longer declared.
+
+## ADR-059: Atlassian by URL; mcp-remote removed
+
+**Status:** accepted. Amends the catalogue that ADR-029 governs. ADR-029 does not name the
+Atlassian command, so no text of it is superseded; only the fifth catalogue entry changes.
+
+The catalogue reached Jira and Confluence through
+`npx -y mcp-remote@0.17.2 https://mcp.atlassian.com/v1/sse`. On 2026-11-30 it became
+`{ "serverUrl": "https://mcp.atlassian.com/v2/mcp" }`, and `mcp-remote` is no longer in
+`mcp/managed-settings.json`.
+
+**Why.** `mcp-remote` changed maintainer in 2026-08: the repository moved from
+`geelen/mcp-remote` to `punkpeye/mcp-remote`. A review of 0.17.2 on 2026-11-30 found no
+malicious code and no telemetry. It found one Medium weakness: the proactive token refresh
+(`doRefreshTokens` in `src/lib/node-oauth-client-provider.ts`) sends the refresh token to
+whichever authorization server the resource currently advertises, without checking it
+against the issuer the token came from. It also found two Lows: the config directory is
+created 0755, and the OAuth callback does not check Host or the state value (PKCE prevents
+code theft). The package keeps the Atlassian OAuth tokens in plaintext under `~/.mcp-auth`.
+Claude Code now does remote MCP with OAuth itself, and Atlassian's own setup guidance
+configures clients directly, so the proxy only added a third party to the token path.
+
+**Verified on 2026-11-30.**
+
+- `POST https://mcp.atlassian.com/v2/mcp` (MCP `initialize`, no credentials) answers `401`
+  with `www-authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/v2/mcp"`.
+- The protected-resource metadata names `resource` `https://mcp.atlassian.com/v2/mcp` and
+  exactly one authorization server, on `auth.atlassian.com`.
+- That server offers dynamic client registration, PKCE `S256` and refresh tokens.
+- Claude Code 2.1.326 added the URL as an `http` server, signed in with
+  `claude mcp login atlassian` and reported Connected.
+- Claude Code's managed policy matches an exact `serverUrl` on that host, port 443
+  (code.claude.com/docs/en/managed-mcp). The managed policy file itself was not exercised.
+
+The v1 SSE endpoint is the old one. Atlassian moves remaining v1 usage onto the v2 tools on
+2027-03-01, so the move needed to happen before then in any case.
+
+**Approaches.**
+
+- **A. Allow Atlassian's exact URL; the client connects and signs in itself (chosen).** The
+  package, its token store and the refresh weakness are gone. An exact HTTPS URL is as
+  specific as the exact command it replaces. Cost: one sign-in, and `./script/update-report`
+  has no version to report for the entry.
+- **B. Keep `mcp-remote` 0.17.2 and harden around it.** Make `~/.mcp-auth` 0700 and report
+  the refresh issue upstream. Rejected: a third party stays in the token path, on the old
+  endpoint.
+- **C. Provide the server to every session through `managedMcpServers`.** Rejected: the
+  catalogue says what may run and the operator adds what they use. This can be revisited on
+  its own.
+
+**The wildcard rule.** `tests/mcp-policy.sh` now rejects `*` anywhere in a non-loopback
+`serverUrl`, with a message containing "wildcard". The loopback wildcard-port rule is
+unchanged. Two single-entry negative fixtures prove it. A URL entry is also reported by
+`./script/update-report` as `not checked: https://mcp.atlassian.com/v2/mcp (remote URL, no
+version pin)`, with no network request, so it does not look as if it was checked.
+
+**Acceptance (operator).** On a machine where the managed policy is installed, run
+`claude mcp get atlassian` and confirm Connected. If Claude Code refuses the URL entry,
+revert that one line to the `mcp-remote` command. The repository deletes nothing in the
+operator's home: the old server entry and `~/.mcp-auth` are removed by the steps in
+`docs/OPERATIONS.md`.

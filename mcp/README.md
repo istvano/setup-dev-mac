@@ -53,7 +53,7 @@ host.
 
 ## What is allowlisted, and how far each one is trusted
 
-Versions were checked against npm and PyPI on 2026-08-15. Every entry is pinned, so
+Versions were checked against npm and PyPI on 2026-11-30. Every entry is pinned, so
 `npx`/`uvx` fetch that exact release rather than whatever upstream publishes next.
 
 | Entry | Provenance | Notes |
@@ -62,14 +62,13 @@ Versions were checked against npm and PyPI on 2026-08-15. Every entry is pinned,
 | `mcp-server-fetch@2026.11.27` | Anthropic reference (PyPI) | URL retrieval. Read-only. |
 | `mcp-server-git@2026.11.27` | Anthropic reference (PyPI) | Launched with no `--repository`, so the repository is chosen per call rather than pinned into this file. Adding `--repository <path>` here would scope it to one checkout, at the cost of a machine-specific absolute path in a committed file. |
 | `@modelcontextprotocol/server-sequential-thinking@2.2.0` | Anthropic reference | Reasoning aid. No I/O. |
-| `mcp-remote@0.17.2 https://mcp.atlassian.com/v1/sse` | Atlassian, proxied | Jira and Confluence. |
+| `https://mcp.atlassian.com/v2/mcp` | Atlassian, direct (`serverUrl`) | Jira and Confluence; Claude Code signs in itself. |
 | `slack-mcp-server@1.3.0` | **Third party** | See the warning below. |
 
-**Jira goes through Atlassian's own remote server.** `mcp-remote` is only a stdio-to-SSE
-proxy, so the trust boundary stays with Atlassian rather than with a community
-reimplementation. The endpoint was verified to be real and OAuth-gated: it answers `401`
-with `www-authenticate: Bearer realm="OAuth"` from `server: AtlassianEdge`. Both the proxy
-version and the URL are part of the exact match, so neither can be swapped silently.
+**Jira goes through Atlassian's own remote server.** Claude Code connects and signs in
+itself: OAuth with dynamic client registration and PKCE S256. The tokens are held by Claude
+Code, not by a third-party package. The exact URL is the match, and a wildcard in it is
+refused. See ADR-059 for the review that led here.
 
 **Slack is the weak entry, deliberately recorded as such.** There is no official Slack
 remote MCP endpoint that could be verified — `slack.com/api/mcp` answers
