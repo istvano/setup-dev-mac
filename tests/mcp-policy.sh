@@ -210,6 +210,18 @@ for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
   }
 done
 
+# The plaintext-http rule, one defect: an http URL on the real host, nothing else wrong.
+printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "http://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' >"$fixture"
+if http_err="$(python3 -c "$VALIDATOR" "$fixture" 2>&1 >/dev/null)"; then
+  echo "The MCP validator accepted a plaintext http serverUrl." >&2
+  exit 1
+fi
+grep -qF 'plaintext http' <<<"$http_err" || {
+  echo "The MCP validator rejected the http serverUrl, but not for being plaintext http:" >&2
+  echo "$http_err" >&2
+  exit 1
+}
+
 # Atlassian is allowed by URL, exactly, and without the mcp-remote bridge (see ADR-059).
 python3 - "$POLICY" <<'PY'
 import json

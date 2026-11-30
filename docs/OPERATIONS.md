@@ -921,6 +921,11 @@ claude mcp login atlassian
 rm -rf ~/.mcp-auth                 # only after the login works
 ```
 
+`~/.mcp-auth` also holds the sign-ins of any other client that uses mcp-remote, such as
+Claude Desktop or Cursor, so delete it only if nothing else on this machine uses mcp-remote.
+Deleting the files does not revoke the old grant at Atlassian: revoke the old mcp-remote
+authorization under Connected apps in your Atlassian account settings.
+
 Because `serverCommand` matches every argument in order, the pinned command is
 the only form that will load. A bumped version is a deliberate edit to a file
 that is reviewed in git.
