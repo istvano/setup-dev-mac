@@ -21,7 +21,7 @@ VALIDATOR="$(
 import json
 import sys
 
-# The URL and command rules are the catalogue module's, imported rather than copied, so the
+# The URL and command rules are imported from the catalogue module, not copied, so the
 # catalogue, the local file and this policy check cannot drift apart. Only the policy-level
 # rules live here.
 sys.dont_write_bytecode = True
