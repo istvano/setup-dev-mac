@@ -56,7 +56,8 @@ as you would a package, not as a configuration value:
 
 1. inspect the tools it exposes with `mcp-inspector` before trusting it
 2. pin an explicit version; `@latest` is rejected by `tests/mcp-policy.sh`
-3. allowlist it by `serverCommand` or `serverUrl` in `mcp/managed-settings.json`
+3. add it to `mcp/catalogue.json`, which renders `mcp/managed-settings.json` as a
+   `serverCommand` or `serverUrl` entry
    — never by `serverName`, which any server can claim
 4. run it under ToolHive so it holds no host credentials
 5. review the Codex and opencode configurations by hand: only Claude Code

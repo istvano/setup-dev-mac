@@ -325,7 +325,7 @@ ADR-046 for what was checked and what could not be.
 hold, because this repository cannot.
 
 **Its MCP servers are not covered by the allowlist.**
-`mcp/managed-settings.json` is deployed to
+`mcp/managed-settings.json` (rendered from `mcp/catalogue.json`) is deployed to
 `/Library/Application Support/ClaudeCode/managed-settings.json` and governs the Claude
 Code CLI, IDE extensions and the Agent SDK. The desktop app's Code tab is Claude Code,
 but it supplies and locks its own sessions' MCP servers from claude.ai organisation

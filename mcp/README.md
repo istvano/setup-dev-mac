@@ -1,8 +1,13 @@
 # MCP policy
 
-`managed-settings.json` is installed verbatim by `script/mcp-policy` to
-`/Library/Application Support/ClaudeCode/managed-settings.json` — the managed
-settings tier, which no user, project or local setting can override.
+`catalogue.json` is the source of truth: a named list of every allowed server, each with a
+`source` (`user`, `plugin`, `connector` or `project`) saying who brings it.
+`managed-settings.json` is its render, committed so the reviewed policy is visible, and a test
+fails when the two differ. Do not edit the render by hand. `script/mcp policy apply` installs it
+verbatim to `/Library/Application Support/ClaudeCode/managed-settings.json` — the managed
+settings tier, which no user, project or local setting can override. Servers that exist on one
+machine only go in an untracked `~/.config/setup-dev-mac/mcp-local.json`, installed as a
+`managed-settings.d` drop-in. See ADR-060 and [Operations](../docs/OPERATIONS.md#mcp-servers).
 
 It contains no comments on purpose. Claude Code validates this file, and an
 unrecognised key risks being rejected, so the explanation lives here instead.
@@ -32,7 +37,7 @@ exactness is the lever. Allowlist a pinned command and every unpinned variant
 fails the policy, which turns ADR-006 from a principle into a check.
 
 An empty `allowedMcpServers` array means no servers are permitted, and that was the starting
-point — the array is no longer empty. Six servers are allowlisted; see the table below for
+point — the array is no longer empty. Nineteen entries are allowlisted; see the table below for
 what each is and how far it is trusted. Adding one remains a deliberate act, and removing
 them all is a valid fail-closed state rather than a broken file.
 
@@ -64,6 +69,16 @@ Versions were checked against npm and PyPI on 2026-11-30. Every entry is pinned,
 | `@modelcontextprotocol/server-sequential-thinking@2.2.0` | Anthropic reference | Reasoning aid. No I/O. |
 | `https://mcp.atlassian.com/v2/mcp` | Atlassian, direct (`serverUrl`) | Jira and Confluence; Claude Code signs in itself. |
 | `slack-mcp-server@1.3.0` | **Third party** | See the warning below. |
+| `https://mcp.context7.com/mcp` | Upstash, hosted (`project`) | The URL a project's `.mcp.json` names. |
+| `https://mcp.context7.com/mcp?client=claude-code-plugin` | Upstash, hosted (`plugin`) | The URL the context7 plugin uses. One of the two context7 URLs goes once acceptance shows which one Claude Code matches. |
+| `chrome-devtools-mcp@1.11.0` | Google Chrome DevTools (`plugin`) | The plugin's exact command; its pin follows the plugin. |
+| `@playwright/mcp@0.0.86` | Microsoft | Browser automation, registered by `script/mcp install playwright`. The plugin's `@latest` stays refused. |
+| `https://api.githubcopilot.com/mcp/` | GitHub (`plugin`) | Needs `GITHUB_PERSONAL_ACCESS_TOKEN` to connect. |
+| Gmail, Google Calendar, Drive, Docs, Sheets, Slides | Google, via claude.ai (`connector`) | `https://<service>mcp.googleapis.com/mcp/v1`, read with `claude mcp list` on 2026-12-02. |
+| `https://mcp.excalidraw.com/mcp` | Excalidraw, via claude.ai (`connector`) | Diagrams. |
+| `https://api.anthropic.com/v1/pages/mcp` | Anthropic, via claude.ai (`connector`) | Claude Docs. |
+
+Canva stays blocked and CodeRabbit is not allowed, both by decision (ADR-060).
 
 **Jira goes through Atlassian's own remote server.** Claude Code connects and signs in
 itself: OAuth with dynamic client registration and PKCE S256. The tokens are held by Claude
@@ -82,17 +97,16 @@ authenticating it, or drop the entry and keep Slack on the claude.ai connector i
 `@modelcontextprotocol/server-github` is deliberately absent for the same reason: npm marks
 it no longer supported.
 
-**A note on the claude.ai connectors.** Atlassian, Slack, Linear and the rest configured
-through claude.ai are not stdio servers launched from this machine, and whether
-`allowManagedMcpServersOnly` governs them was not established. Applying this policy on a
-working machine without checking that first is how a day's tooling disappears; try it on
-the test VM (`./script/vm ssh`) first.
+**The claude.ai connectors are governed too.** With the policy installed, a new session
+printed "claude.ai MCP servers blocked by enterprise policy" and loaded only Atlassian, so a
+connector must be in the catalogue (`source` `connector`) to load. That is why the Google
+connectors, Excalidraw and Claude Docs are listed above.
 
 ## Adding a server
 
 The full workflow, including inspection and pinning, is in
 [Operations](../docs/OPERATIONS.md#mcp-servers). In short: inspect it, pin it,
-add its command or URL here, apply the policy, then point the client at it.
+add it to `catalogue.json` (or the local file), apply the policy, then point the client at it.
 
 Apply the policy *before* registering the client. `allowManagedMcpServersOnly`
 means a server absent from the allowlist will not load even once the client is

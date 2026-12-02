@@ -3033,3 +3033,85 @@ version pin)`, with no network request, so it does not look as if it was checked
 revert that one line to the `mcp-remote` command. The repository deletes nothing in the
 operator's home: the old server entry and `~/.mcp-auth` are removed by the steps in
 `docs/OPERATIONS.md`.
+
+## ADR-060: The mcp command, a named catalogue, machine-local servers and suspend
+
+**Status:** accepted. Extends ADR-029 and ADR-059. Their rules are unchanged: every package
+spec carries an explicit version, entries match by `serverCommand` or `serverUrl` and never by
+`serverName`, and no wildcard is allowed in a non-loopback URL.
+
+**Why.** With the managed policy installed on the Mac (2026-12-02), a new Claude Code
+session loaded only Atlassian and printed "claude.ai MCP servers blocked by enterprise
+policy". The operator uses more than six servers. Three needs followed: allow the public
+servers and claude.ai connectors in use, each by the narrowest entry that works; allow
+project servers that name private hosts or machine paths without those values entering a
+tracked file; and set the policy aside briefly and put it back without a hand-typed
+`sudo mv`. The operator also expects to handle MCP servers often, so one command owns it.
+
+**Approaches.**
+
+- **A. A named catalogue for public entries, an untracked per-machine file installed as a
+  `managed-settings.d` drop-in for local ones, and `suspend`/`resume` (chosen).** Claude Code
+  merges `managed-settings.json` and `managed-settings.d/*.json` as one managed source and
+  combines their lists (managed-settings docs, read 2026-12-02), so the drop-in widens the
+  allowlist on one machine without touching the reviewed catalogue.
+- **B. Everything in the catalogue.** Rejected: private hosts and absolute paths in a tracked
+  file break a standing rule, and every machine would allow every project's servers.
+- **C. Drop `allowManagedMcpServersOnly` and let user settings add entries.** Rejected: any
+  config file could then widen the allowlist, which is what the policy exists to prevent.
+
+**The catalogue.** `mcp/catalogue.json` is the source of truth: 19 entries, each
+`{ name, source, command }` or `{ name, source, url }`. `mcp/managed-settings.json` is its
+render, still committed, and `tests/mcp-policy.sh` and `tests/mcp.sh` fail when the two
+differ. The render is byte for byte what setup-dev-linux-wsl's `script/agent-policy`
+produces, and the catalogue is meant to stay identical in setup-dev-win and
+setup-dev-linux-wsl. `source` says who brings the server:
+
+- `user`: the operator registers it, and `script/mcp install` can.
+- `plugin`: a Claude Code plugin brings it, and its pin follows the plugin.
+- `connector`: claude.ai brings it. It has a URL, is never installed or repinned, and
+  the policy had no entry for any of them, which is what hid them all.
+- `project`: a project's `.mcp.json` brings it. This fourth value was not in the spec, which
+  listed context7's hosted URL as a catalogue entry without a source for it. `install` and
+  `repin` skip it as they skip `plugin`.
+
+Thirteen entries were added to the six that existed, from what the operator's sessions
+actually load. The connector URLs were read with `claude mcp list` with the policy set
+aside. Not allowed, by decision: Canva, which stays blocked, and CodeRabbit, whose plugin
+was uninstalled at the operator's request. The GitHub plugin is allowed but fails to
+connect until `GITHUB_PERSONAL_ACCESS_TOKEN` is set, a separate operator step.
+
+**Machine-local servers.** `~/.config/setup-dev-mac/mcp-local.json` (override
+`MCP_LOCAL_FILE`) is a JSON array in the catalogue's shape; `source` may be omitted and means
+`user`. The catalogue's rules apply, and a name must not equal a catalogue name. Absolute
+paths and private hosts are allowed, which is the file's purpose. `http` is allowed only on
+loopback with an explicit numeric port. `policy apply` renders it to
+`managed-settings.d/50-local.json` beside the managed file. An invalid file fails closed:
+nothing is written and the command names the entry. No local file means no drop-in, and a
+stale drop-in is removed. The file is untracked, so no private value reaches the repository.
+
+**Suspend and resume.** `script/mcp policy suspend` asks for confirmation, then moves the
+managed file and any drop-in into `suspended/` with a UTC stamp. Claude Code then loads any
+MCP server. `resume` installs the declared render and the local file, not the moved copies,
+so a suspension cannot carry an edited policy back. While suspended, `policy verify` exits 1
+with "Claude Code MCP policy SUSPENDED since <time>; run script/mcp policy resume", so
+`script/hardening-check` shows it. There is no automatic resume timer: the policy stays off
+until the operator puts it back.
+
+**The command.** `script/mcp list | install | versions | repin | policy`. `script/mcp-policy`
+is gone and no wrapper is kept; the `just mcp-policy` and `just mcp-verify` recipes now call
+`script/mcp policy`. `install` refuses an entry the installed policy does not allow and
+names `policy apply`. `repin` rewrites only the version of a pin, re-renders, runs
+`tests/mcp-policy.sh`, rolls back on failure, never commits, and prints the same change
+for the other two repositories.
+
+**context7 has two URLs.** Whether the policy's URL match includes the query string is not
+documented, so both `https://mcp.context7.com/mcp` and
+`https://mcp.context7.com/mcp?client=claude-code-plugin` are listed. Acceptance shows which
+one Claude Code matches; the unused entry is then removed.
+
+**Acceptance (operator).** Four checks on each machine: a new session lists every allowed
+server and connector while Canva stays blocked; a local-file server loads and stops loading
+once the file is removed and the policy re-applied; suspend fails verify and loads the
+connectors, resume passes it again; and `claude mcp add --transport http probe
+https://example.com/mcp` is still refused. They are open items in `TASKS.md`.
