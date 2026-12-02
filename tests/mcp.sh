@@ -142,8 +142,33 @@ reset_policy
 expect_failure 'No MCP policy is installed; nothing to suspend.' "$MCP" policy suspend
 
 # Nothing may call the retired script.
+# This file is excluded: its pattern and message name the script it looks for.
 status=0
-(cd "$ROOT" && git grep -n 'script/mcp-policy' -- . ':!docs/superpowers' ':!docs/DECISIONS.md' ':!*.md') || status=$?
-((status == 1)) || fail 'script/mcp-policy is still referenced'
+(cd "$ROOT" && git grep -n 'script/mcp-policy' -- . ':!docs/superpowers' ':!docs/DECISIONS.md' ':!*.md' ':!tests/mcp.sh') || status=$?
+((status == 1)) || fail 'the retired policy script is still referenced'
+
+# No temporary directory survives an apply or a dry-run with a local file.
+reset_policy
+write_local "$GOOD"
+mkdir -p "$TMP/tmpd"
+TMPDIR="$TMP/tmpd" "$MCP" policy apply >/dev/null
+TMPDIR="$TMP/tmpd" "$MCP" policy dry-run >/dev/null
+[[ -z "$(ls -A "$TMP/tmpd")" ]] || fail 'a temporary directory was left behind'
+
+# A failed render installs nothing and exits non-zero.
+reset_policy
+write_local "$GOOD"
+REAL_PY="$(command -v python3)"
+mkdir -p "$TMP/failbin"
+cat >"$TMP/failbin/python3" <<SH
+#!/usr/bin/env bash
+if [[ "\$*" == *render-dropin* ]]; then exit 3; fi
+exec "$REAL_PY" "\$@"
+SH
+chmod +x "$TMP/failbin/python3"
+status=0
+PATH="$TMP/failbin:$PATH" "$MCP" policy apply >/dev/null 2>&1 || status=$?
+((status != 0)) || fail 'apply succeeded although the render failed'
+[[ ! -e "$MANAGED" && ! -e "$DROPIN" ]] || fail 'a failed render still installed files'
 
 echo 'MCP command checks passed.'
