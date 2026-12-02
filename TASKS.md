@@ -532,18 +532,19 @@ remains cannot be settled from documentation alone.
       mechanism for MCP servers. Neither could be verified from their published
       documentation, so both are currently reviewed by hand rather than
       enforced. If a mechanism exists, extend `script/mcp` to it.
-- [ ] Accept the mcp command on the Mac (ADR-060): a new session's `/mcp` lists every
-      allowed server and connector and Canva stays blocked; a server in
-      `mcp-local.json` loads, and stops loading once the file is removed and
-      `./script/mcp policy apply` is re-run; `suspend` makes `./script/mcp policy verify`
-      fail naming the suspension and `claude mcp list` shows the connector URLs, then
-      `resume` passes again; `claude mcp add --transport http probe https://example.com/mcp`
-      is still refused. Repeat on the M5 Max.
-- [ ] Settle the context7 query string: after the check above, see which of the two context7
-      URLs Claude Code matches and delete the unused entry from `mcp/catalogue.json`, its
-      render and the other two repositories.
+- [ ] Repeat the mcp command acceptance (ADR-060) on the M5 Max. It was accepted on the
+      build Mac on 2026-12-02.
 - [ ] Set `GITHUB_PERSONAL_ACCESS_TOKEN` where Claude Code starts, so the GitHub plugin
       connects.
+- [ ] `script/mcp` shows the drop-in by reading the temporary render a second time; read
+      it once into a variable, compare its sha256 with the one checked on the root-owned
+      copy, and print that variable.
+- [ ] A failed managed-file install or Ctrl-C after the drop-in check can leave a
+      root-owned `managed-settings.d/50-local.json.new`; remove it on every failure path
+      (a trap).
+- [ ] `policy verify` (and so `hardening-check`) does not assert that the policy directory
+      and `managed-settings.d` are root-owned and not group- or world-writable; add that
+      check.
 - [ ] Run the first server under ToolHive and confirm it holds no host
       credentials.
 

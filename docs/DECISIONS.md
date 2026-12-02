@@ -3041,7 +3041,10 @@ spec carries an explicit version, entries match by `serverCommand` or `serverUrl
 `serverName`, and no wildcard is allowed in a non-loopback URL. The final review tightened two
 of them: a URL may carry no `*` at all, loopback included, and no userinfo (`@` before the
 host); its scheme is literally `http` or `https`. A resolver's `--package`, `-p` or `--from`
-value is a package spec and must be pinned too. `tests/mcp-policy.sh` imports these rules from
+value is a package spec and must be pinned too, and before the package spec a resolver
+command allows only `-y`, `--yes`, `-q`, `--quiet` and those pinned flags: `--with`, `--registry`
+and similar flags let a pinned spec run unpinned code or fetch from another registry, so any
+other flag is refused. `tests/mcp-policy.sh` imports these rules from
 `script/lib/mcp_catalogue.py`, so the policy check and the catalogue check are one
 implementation.
 
