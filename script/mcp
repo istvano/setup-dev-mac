@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# The MCP command: policy installation today, more subcommands to follow.
+# The MCP command: the policy, and the servers it admits.
 #
+#   mcp list              the catalogue and the local file, and what Claude Code has registered
+#   mcp install NAME...   register user-level servers with Claude Code (--all for every one)
+#   mcp versions          each pin against the latest release in npm or PyPI; read-only
+#   mcp repin NAME...     move a catalogue pin to the latest release (--all, --dry-run)
 #   mcp policy apply      install the declared policy and the machine-local drop-in
 #   mcp policy dry-run    print the commands that would run, change nothing
 #   mcp policy diff       installed versus declared
@@ -31,6 +35,7 @@ TARGET="$POLICY_DIR/managed-settings.json"
 DROPIN_DIR="$POLICY_DIR/managed-settings.d"
 DROPIN="$DROPIN_DIR/50-local.json"
 SUSPENDED="$POLICY_DIR/suspended"
+CLAUDE_CONFIG="${CLAUDE_CONFIG_FILE:-$HOME/.claude.json}"
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/security-ai-workstation"
 
 WORK=""
@@ -44,6 +49,11 @@ usage() {
 Usage: script/mcp <command>
 
 Commands:
+  list                         the catalogue and local servers, and whether each is registered
+  install NAME...|--all        register user-source servers with Claude Code
+  versions                     compare each pin with the latest release (no changes)
+  repin NAME...|--all [--dry-run]
+                               rewrite catalogue pins to the latest release; never commits
   policy apply | dry-run | diff | verify | suspend | resume
 USAGE
 }
@@ -263,6 +273,262 @@ do_resume() {
   success "Resumed the MCP policy. Restart any running agent for it to take effect."
 }
 
+# --- list, install, versions, repin -------------------------------------------------------
+
+# Every entry as TSV (name, source, kind, entry, registry, package, version, origin): the
+# catalogue first, then the local file. Sets ROWS; called directly, never inside $(...), so
+# a failed render stops the command.
+ROWS=""
+load_rows() {
+  ROWS="$(python3 "$HELPER" rows "$CATALOGUE")" || die "Could not read the catalogue: $CATALOGUE"
+  if have_local; then
+    validate_local
+    local local_rows
+    local_rows="$(python3 "$HELPER" rows "$LOCAL_FILE" --origin local)" ||
+      die "Could not read the local file: $LOCAL_FILE"
+    [[ -z "$local_rows" ]] || ROWS+=$'\n'"$local_rows"
+  fi
+}
+
+# Sets ROW_* from the row for NAME; dies when there is none.
+ROW_NAME="" ROW_SOURCE="" ROW_KIND="" ROW_ENTRY="" ROW_REGISTRY="" ROW_PACKAGE="" ROW_VERSION="" ROW_ORIGIN=""
+find_row() {
+  local want="$1" line found=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "${line%%$'\t'*}" == "$want" ]]; then
+      found="$line"
+      break
+    fi
+  done <<<"$ROWS"
+  [[ -n "$found" ]] || die "Unknown MCP server: $want"
+  IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$found"
+}
+
+# What Claude Code has registered under NAME, as one line; empty when nothing.
+registered_as() {
+  python3 "$HELPER" registered "$CLAUDE_CONFIG" "$1" 2>/dev/null || true
+}
+
+# yes | differs | no
+registration_state() {
+  local have
+  have="$(registered_as "$1")"
+  if [[ -z "$have" ]]; then
+    printf 'no\n'
+  elif [[ "$have" == "$2" ]]; then
+    printf 'yes\n'
+  else
+    printf 'differs\n'
+  fi
+}
+
+do_list() {
+  load_rows
+  printf 'NAME\tSOURCE\tORIGIN\tENTRY\tREGISTERED\n'
+  local line state
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    state="-"
+    if [[ "$ROW_SOURCE" == user ]]; then
+      state="$(registration_state "$ROW_NAME" "$ROW_ENTRY")"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ROW_NAME" "$ROW_SOURCE" "$ROW_ORIGIN" "$ROW_ENTRY" "$state"
+  done <<<"$ROWS"
+}
+
+# The names a command was asked about: the arguments, or with --all every user-source entry
+# (restricted to catalogue entries with a pin when ONLY_PINNED is 1). Fills NAMES.
+NAMES=()
+select_names() {
+  local only_pinned="$1"
+  shift
+  NAMES=()
+  local all=0 arg line
+  for arg in "$@"; do
+    case "$arg" in
+      --all) all=1 ;;
+      -*) die "Unknown option: $arg" ;;
+      *) NAMES+=("$arg") ;;
+    esac
+  done
+  if ((all)); then
+    ((${#NAMES[@]} == 0)) || die "Give either names or --all, not both."
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+      [[ "$ROW_SOURCE" == user ]] || continue
+      if ((only_pinned)); then
+        [[ "$ROW_ORIGIN" == catalogue && "$ROW_REGISTRY" != - ]] || continue
+      fi
+      NAMES+=("$ROW_NAME")
+    done <<<"$ROWS"
+  fi
+  ((${#NAMES[@]} > 0)) || die "Name at least one MCP server, or use --all."
+}
+
+# Is the entry in the policy that is installed, by content? A catalogue entry is looked for in
+# the managed file, a local one in the drop-in.
+installed_policy_has() {
+  local name="$1" origin="$2" installed source
+  if [[ "$origin" == local ]]; then
+    installed="$DROPIN"
+    source="$LOCAL_FILE"
+  else
+    installed="$TARGET"
+    source="$CATALOGUE"
+  fi
+  [[ -f "$installed" ]] || return 1
+  python3 "$HELPER" in-policy "$installed" "$source" "$name"
+}
+
+do_install() {
+  require_darwin
+  load_rows
+  # Check every name before registering any, so a refusal leaves nothing half done.
+  select_names 0 "$@"
+  local name
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    case "$ROW_SOURCE" in
+      connector) die "$name is brought by claude.ai; there is nothing to install." ;;
+      plugin) die "$name is brought by its plugin; there is nothing to install." ;;
+      project) die "$name is brought by a project's .mcp.json; there is nothing to install." ;;
+    esac
+    installed_policy_has "$name" "$ROW_ORIGIN" ||
+      die "$name is not in the installed policy; run script/mcp policy apply first."
+  done
+  command_exists claude || die "The claude CLI is not installed; there is nothing to register with."
+
+  local state
+  local -a command
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    state="$(registration_state "$name" "$ROW_ENTRY")"
+    if [[ "$state" == yes ]]; then
+      log "$name is already registered."
+      continue
+    fi
+    if [[ "$state" == differs ]]; then
+      log "$name is registered differently; replacing it."
+      claude mcp remove -s user "$name"
+    fi
+    if [[ "$ROW_KIND" == url ]]; then
+      claude mcp add --transport http -s user "$name" "$ROW_ENTRY"
+    else
+      IFS=' ' read -r -a command <<<"$ROW_ENTRY"
+      claude mcp add -s user "$name" -- "${command[@]}"
+    fi
+    success "Registered $name."
+  done
+}
+
+# The latest release of a package, on stdout; non-zero when the registry cannot be reached
+# or does not answer with a version.
+latest_release() {
+  local registry="$1" package="$2" url body
+  case "$registry" in
+    npm) url="https://registry.npmjs.org/$package" ;;
+    pypi) url="https://pypi.org/pypi/$package/json" ;;
+    *) return 1 ;;
+  esac
+  body="$(curl -fsS --max-time 15 "$url" 2>/dev/null)" || return 1
+  python3 "$HELPER" latest-version "$registry" <<<"$body" 2>/dev/null
+}
+
+do_versions() {
+  load_rows
+  local line suffix latest
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    suffix=""
+    [[ "$ROW_SOURCE" != plugin ]] || suffix=" (pin follows the plugin)"
+    if [[ "$ROW_KIND" == url ]]; then
+      printf 'no pin   %s (url)%s\n' "$ROW_NAME" "$suffix"
+    elif [[ "$ROW_REGISTRY" == - ]]; then
+      printf 'no pin   %s (command)%s\n' "$ROW_NAME" "$suffix"
+    elif ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      printf 'unknown  %s %s (registry unreachable)%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    elif [[ "$latest" == "$ROW_VERSION" ]]; then
+      printf 'current  %s %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    else
+      printf 'behind   %s %s -> %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$latest" "$suffix"
+    fi
+  done <<<"$ROWS"
+}
+
+do_repin() {
+  local dry=0 arg
+  local -a args=()
+  for arg in "$@"; do
+    if [[ "$arg" == --dry-run ]]; then
+      dry=1
+    else
+      args+=("$arg")
+    fi
+  done
+  load_rows
+  select_names 1 ${args[@]+"${args[@]}"}
+  local all=0
+  for arg in ${args[@]+"${args[@]}"}; do
+    [[ "$arg" != --all ]] || all=1
+  done
+
+  # Decide everything before editing anything.
+  local name latest
+  local -a changed=() lines=() targets=()
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    [[ "$ROW_ORIGIN" != local ]] || die "$name is machine-local; edit $LOCAL_FILE"
+    [[ "$ROW_SOURCE" != plugin ]] || die "$name's pin follows its plugin"
+    [[ "$ROW_REGISTRY" != - ]] || die "$name has no version to pin"
+    if ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      if ((all)); then
+        warn "$name: registry unreachable; left as it is."
+        continue
+      fi
+      die "$name: the $ROW_REGISTRY registry could not be reached; nothing was changed."
+    fi
+    if [[ "$latest" == "$ROW_VERSION" ]]; then
+      log "$name is already at $ROW_VERSION."
+      continue
+    fi
+    changed+=("$name")
+    lines+=("  $name $ROW_VERSION -> $latest")
+    targets+=("$latest")
+  done
+
+  if ((${#changed[@]} == 0)); then
+    log "Nothing to repin."
+    return 0
+  fi
+  if ((dry)); then
+    printf 'Would repin:\n'
+    printf '%s\n' "${lines[@]}"
+    log "Dry run: nothing was changed."
+    return 0
+  fi
+
+  local index
+  for index in "${!changed[@]}"; do
+    name="${changed[$index]}"
+    python3 "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" ||
+      die "Could not repin $name; $CATALOGUE was left as the last successful repin wrote it."
+  done
+  WORK="$(mktemp -d)"
+  python3 "$HELPER" render-policy "$CATALOGUE" >"$WORK/managed-settings.json" ||
+    die "Could not render the policy from $CATALOGUE."
+  mv "$WORK/managed-settings.json" "$DECLARED"
+  bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
+    die "The repinned catalogue failed tests/mcp-policy.sh; inspect it with git diff."
+
+  printf 'Make the same change in setup-dev-win (mcp\\catalogue.json) and setup-dev-linux-wsl (mcp/catalogue.json):\n'
+  printf '%s\n' "${lines[@]}"
+  printf 'Next: commit, then script/mcp policy apply && script/mcp install %s\n' "${changed[*]}"
+}
+
 policy_main() {
   local sub="${1:-}"
   case "$sub" in
@@ -288,6 +554,22 @@ main() {
     policy)
       shift
       policy_main "$@"
+      ;;
+    list)
+      shift
+      do_list "$@"
+      ;;
+    install)
+      shift
+      do_install "$@"
+      ;;
+    versions)
+      shift
+      do_versions "$@"
+      ;;
+    repin)
+      shift
+      do_repin "$@"
       ;;
     --help | -h)
       usage

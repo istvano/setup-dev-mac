@@ -13,18 +13,25 @@ Standard library only: a clean macOS has a python3 shim and nothing else.
     mcp_catalogue.py canonical FILE
     mcp_catalogue.py rows FILE [--origin catalogue|local]
     mcp_catalogue.py set-version FILE NAME VERSION
+    mcp_catalogue.py registered CONFIG NAME
+    mcp_catalogue.py latest-version npm|pypi          (registry JSON on stdin)
+    mcp_catalogue.py in-policy INSTALLED FILE NAME
 """
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SOURCES = ("user", "plugin", "connector", "project")
 # Package specs that resolve at run time rather than to a fixed version (ADR-006).
 RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
 REGISTRY = {"npx": "npm", "uvx": "pypi"}
+# A concrete version starts with a digit: it cannot be a tag such as latest or next.
+VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+!_-]*$")
 UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]")
 
@@ -222,6 +229,78 @@ def row(entry, origin):
     return [entry["name"], source, "command", " ".join(command), registry, package, version, origin]
 
 
+def write_atomically(path, text):
+    """Replace path with text via a temporary file in the same directory."""
+    directory = os.path.dirname(os.path.abspath(path))
+    handle, temporary = tempfile.mkstemp(dir=directory, prefix=".mcp-catalogue-")
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(text)
+        os.chmod(temporary, os.stat(path).st_mode & 0o777)
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        raise
+
+
+def set_version(path, data, name, version):
+    """Return an error message, or None after rewriting path with the new version."""
+    if not isinstance(version, str) or not VERSION_RE.match(version):
+        return f"{version!r} is not a concrete version (it must start with a digit; no tags, spaces or '@')"
+    if not isinstance(data, list):
+        return f"{path}: top level must be a list"
+    for entry in data:
+        if isinstance(entry, dict) and entry.get("name") == name:
+            break
+    else:
+        return f"{name} is not in {path}"
+    command = entry.get("command")
+    index = package_spec_index(command) if isinstance(command, list) else None
+    if index is None:
+        return f"{name} has no version to pin"
+    package, _ = split_spec(command[index])
+    command[index] = f"{package}@{version}"
+    # Build and check the whole result before the file is touched.
+    try:
+        text = canonical(data)
+    except (KeyError, TypeError) as error:
+        return f"{path}: cannot be rendered ({error!r}); nothing was written"
+    handle, temporary = tempfile.mkstemp(prefix="mcp-check-", suffix=".json")
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(text)
+        problems = validate(temporary)
+    finally:
+        os.unlink(temporary)
+    if problems:
+        return "the result would fail validation; nothing was written: " + "; ".join(
+            f"{label}: {problem}" for label, problem in problems
+        )
+    write_atomically(path, text)
+    return None
+
+
+def registered_entry(config, name):
+    """The registration of NAME in a Claude config as one line, or None."""
+    server = (config.get("mcpServers") or {}).get(name) if isinstance(config, dict) else None
+    if not isinstance(server, dict):
+        return None
+    if server.get("url"):
+        return server["url"]
+    if isinstance(server.get("command"), str):
+        return " ".join([server["command"], *[str(a) for a in server.get("args") or []]])
+    return None
+
+
+def in_policy(installed, entry):
+    allowed = installed.get("allowedMcpServers") if isinstance(installed, dict) else None
+    if not isinstance(allowed, list):
+        return False
+    wanted = {"serverUrl": entry["url"]} if "url" in entry else {"serverCommand": entry["command"]}
+    return wanted in allowed
+
+
 def fail(message):
     print(message, file=sys.stderr)
     return 1
@@ -243,7 +322,36 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("name")
     p.add_argument("version")
+    p = sub.add_parser("registered")
+    p.add_argument("config")
+    p.add_argument("name")
+    p = sub.add_parser("latest-version")
+    p.add_argument("registry", choices=("npm", "pypi"))
+    p = sub.add_parser("in-policy")
+    p.add_argument("installed")
+    p.add_argument("file")
+    p.add_argument("name")
     args = parser.parse_args(argv)
+
+    if args.cmd == "latest-version":
+        try:
+            body = json.load(sys.stdin)
+            latest = body["dist-tags"]["latest"] if args.registry == "npm" else body["info"]["version"]
+        except (ValueError, KeyError, TypeError) as error:
+            return fail(f"no version in the registry answer: {error!r}")
+        if not isinstance(latest, str) or not VERSION_RE.match(latest):
+            return fail(f"the registry answered {latest!r}, which is not a concrete version")
+        print(latest)
+        return 0
+    if args.cmd == "registered":
+        try:
+            found = registered_entry(load(args.config), args.name)
+        except (OSError, ValueError):
+            return 1
+        if found is None:
+            return 1
+        print(found)
+        return 0
 
     if args.cmd == "validate":
         if args.local and not args.catalogue:
@@ -271,18 +379,18 @@ def main(argv=None):
         for entry in data:
             print("\t".join(row(entry, args.origin)))
     elif args.cmd == "set-version":
+        error = set_version(args.file, data, args.name, args.version)
+        if error:
+            return fail(error)
+    elif args.cmd == "in-policy":
+        try:
+            installed = load(args.installed)
+        except (OSError, ValueError):
+            return 1
         for entry in data:
-            if entry.get("name") == args.name:
-                break
-        else:
-            return fail(f"{args.name} is not in {args.file}")
-        index = package_spec_index(entry.get("command") or [])
-        if index is None:
-            return fail(f"{args.name} has no version to pin")
-        package, _ = split_spec(entry["command"][index])
-        entry["command"][index] = f"{package}@{args.version}"
-        with open(args.file, "w") as handle:
-            handle.write(canonical(data))
+            if isinstance(entry, dict) and entry.get("name") == args.name:
+                return 0 if in_policy(installed, entry) else 1
+        return fail(f"{args.name} is not in {args.file}")
     return 0
 
 

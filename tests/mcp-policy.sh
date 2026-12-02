@@ -262,7 +262,11 @@ actual_names="$(python3 "$CAT_PY" rows "$CATALOGUE" | cut -f1 | tr '\n' ' ')"
   exit 1
 }
 playwright_row="$(python3 "$CAT_PY" rows "$CATALOGUE" | grep '^playwright	')"
-[[ "$playwright_row" == $'playwright\tuser\tcommand\tnpx -y @playwright/mcp@0.0.86\tnpm\t@playwright/mcp\t0.0.86\tcatalogue' ]] || {
+# The version is whatever the catalogue pins now: `script/mcp repin` moves it, and this check
+# must keep passing afterwards.
+tab=$'\t'
+row_re="^playwright${tab}user${tab}command${tab}npx -y @playwright/mcp@([0-9][0-9A-Za-z.+_-]*)${tab}npm${tab}@playwright/mcp${tab}([0-9][0-9A-Za-z.+_-]*)${tab}catalogue$"
+[[ "$playwright_row" =~ $row_re && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] || {
   echo "Unexpected rows output for playwright: $playwright_row" >&2
   exit 1
 }
@@ -338,7 +342,8 @@ printf '%s\n' '[{ "name": "mine", "command": ["uvx", "tool@1.0"] }]' >"$fixture"
 copy="$(mktemp)"
 cp "$CATALOGUE" "$copy"
 python3 "$CAT_PY" set-version "$copy" playwright 0.0.99
-diff <(sed 's/@playwright\/mcp@0.0.86/@playwright\/mcp@0.0.99/' "$CATALOGUE") "$copy" >/dev/null || {
+current_pin="$(python3 "$CAT_PY" rows "$CATALOGUE" | awk -F'\t' '$1 == "playwright" { print $7 }')"
+diff <(sed "s/@playwright\/mcp@$current_pin\"/@playwright\/mcp@0.0.99\"/" "$CATALOGUE") "$copy" >/dev/null || {
   echo 'set-version changed more than the playwright version.' >&2
   rm -f "$copy"
   exit 1
@@ -349,6 +354,52 @@ if python3 "$CAT_PY" set-version "$copy" atlassian 1.0 >/dev/null 2>&1; then
   exit 1
 fi
 rm -f "$copy"
+
+# set-version refuses a version that is not concrete, and never touches the file when it
+# refuses. Each refused value would otherwise write an unpinned or empty spec.
+sv_dir="$(mktemp -d)"
+cp "$CATALOGUE" "$sv_dir/catalogue.json"
+for bad_version in '' latest next '*' '1.0 beta' '1@2' beta; do
+  if err="$(python3 "$CAT_PY" set-version "$sv_dir/catalogue.json" playwright "$bad_version" 2>&1)"; then
+    echo "set-version accepted the version '$bad_version'." >&2
+    rm -rf "$sv_dir"
+    exit 1
+  fi
+  if grep -q Traceback <<<"$err"; then
+    echo "set-version crashed on the version '$bad_version': $err" >&2
+    rm -rf "$sv_dir"
+    exit 1
+  fi
+  cmp -s "$CATALOGUE" "$sv_dir/catalogue.json" || {
+    echo "set-version changed the file while refusing '$bad_version'." >&2
+    rm -rf "$sv_dir"
+    exit 1
+  }
+done
+# A catalogue that cannot be re-rendered is left exactly as it was, not truncated.
+printf '%s\n' '[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }, { "source": "user", "command": ["x"] }]' >"$sv_dir/broken.json"
+cp "$sv_dir/broken.json" "$sv_dir/broken.orig"
+if err="$(python3 "$CAT_PY" set-version "$sv_dir/broken.json" a 2.0.0 2>&1)"; then
+  echo 'set-version wrote a catalogue that fails validation.' >&2
+  rm -rf "$sv_dir"
+  exit 1
+fi
+if grep -q Traceback <<<"$err"; then
+  echo "set-version crashed on a broken catalogue: $err" >&2
+  rm -rf "$sv_dir"
+  exit 1
+fi
+cmp -s "$sv_dir/broken.orig" "$sv_dir/broken.json" || {
+  echo 'set-version modified a catalogue it refused to write.' >&2
+  rm -rf "$sv_dir"
+  exit 1
+}
+[[ "$(find "$sv_dir" -type f | wc -l | tr -d ' ')" == 3 ]] || {
+  echo 'set-version left a temporary file behind.' >&2
+  rm -rf "$sv_dir"
+  exit 1
+}
+rm -rf "$sv_dir"
 
 # ToolHive is optional, so the lock file may legitimately be absent. When it is
 # present it must be a complete pin: a version with no digest is not a pin.
