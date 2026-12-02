@@ -3038,7 +3038,12 @@ operator's home: the old server entry and `~/.mcp-auth` are removed by the steps
 
 **Status:** accepted. Extends ADR-029 and ADR-059. Their rules are unchanged: every package
 spec carries an explicit version, entries match by `serverCommand` or `serverUrl` and never by
-`serverName`, and no wildcard is allowed in a non-loopback URL.
+`serverName`, and no wildcard is allowed in a non-loopback URL. The final review tightened two
+of them: a URL may carry no `*` at all, loopback included, and no userinfo (`@` before the
+host); its scheme is literally `http` or `https`. A resolver's `--package`, `-p` or `--from`
+value is a package spec and must be pinned too. `tests/mcp-policy.sh` imports these rules from
+`script/lib/mcp_catalogue.py`, so the policy check and the catalogue check are one
+implementation.
 
 **Why.** With the managed policy installed on the Mac (2026-12-02), a new Claude Code
 session loaded only Atlassian and printed "claude.ai MCP servers blocked by enterprise
@@ -3090,10 +3095,23 @@ loopback with an explicit numeric port. `policy apply` renders it to
 nothing is written and the command names the entry. No local file means no drop-in, and a
 stale drop-in is removed. The file is untracked, so no private value reaches the repository.
 
+The drop-in widens the allowlist as root, so the file is treated as policy input. It must be
+owned by the operator and not writable by group or others. It is validated and rendered from
+one read. `apply` and `resume` print the entries it allows, and a diff against the installed
+drop-in (on resume, against the suspended copy), before the sudo prompt. The render is staged
+as a root-owned `50-local.json.new`, re-read, and renamed into place only when it hashes to
+what was shown and is exactly `{"allowedMcpServers": [...]}`; otherwise it is removed and
+nothing is installed. `policy verify` fails on any other `*.json` in `managed-settings.d`,
+which could widen the allowlist or turn `allowManagedMcpServersOnly` off.
+
 **Suspend and resume.** `script/mcp policy suspend` asks for confirmation, then moves the
 managed file and any drop-in into `suspended/` with a UTC stamp. Claude Code then loads any
 MCP server. `resume` installs the declared render and the local file, not the moved copies,
-so a suspension cannot carry an edited policy back. While suspended, `policy verify` exits 1
+so an edit to a moved copy is not carried back. The local file, however, is reinstalled as it
+stands: anything running as the operator could have edited it while the policy was off. That
+is why `resume` shows its entries and their diff against the suspended drop-in before the sudo
+prompt, and why the file must be the operator's alone. `policy apply` also clears a suspension.
+While suspended, `policy verify` exits 1
 with "Claude Code MCP policy SUSPENDED since <time>; run script/mcp policy resume", so
 `script/hardening-check` shows it. There is no automatic resume timer: the policy stays off
 until the operator puts it back.
@@ -3101,7 +3119,8 @@ until the operator puts it back.
 **The command.** `script/mcp list | install | versions | repin | policy`. `script/mcp-policy`
 is gone and no wrapper is kept; the `just mcp-policy` and `just mcp-verify` recipes now call
 `script/mcp policy`. `install` refuses an entry the installed policy does not allow and
-names `policy apply`. `repin` rewrites only the version of a pin, re-renders, runs
+names `policy apply`; `install --all` covers the local file's user entries as well as the
+catalogue's. `repin` rewrites only the version of a pin, re-renders, runs
 `tests/mcp-policy.sh`, rolls back on failure, never commits, and prints the same change
 for the other two repositories.
 

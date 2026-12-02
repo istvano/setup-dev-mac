@@ -922,7 +922,15 @@ name must not equal a catalogue name, and plaintext `http` is accepted only on l
 an explicit numeric port. `policy apply` writes the file as
 `/Library/Application Support/ClaudeCode/managed-settings.d/50-local.json`. An invalid file
 fails closed: nothing is written and the entry is named. Remove the file and apply again to
-remove the drop-in. Then register the server with `./script/mcp install NAME`.
+remove the drop-in. Then register the server with `./script/mcp install NAME`;
+`./script/mcp install --all` includes the local entries.
+
+The drop-in widens the allowlist on this machine, so the file must be yours and not writable
+by group or others (`chmod 600` is fine). Before the sudo prompt, `apply` and `resume` print
+the entries it allows and a diff against the installed drop-in, or on resume the suspended
+one: read it. The render is checked again after the root-owned copy is made and is renamed
+into place only if it is exactly what was shown. `policy verify` fails on any other `*.json`
+in `managed-settings.d` and names it; review and remove it.
 
 ### Suspend and resume
 
@@ -936,7 +944,9 @@ claude mcp list                # Claude Code now loads any MCP server
 ```
 
 While suspended, `./script/mcp policy verify` exits 1 and says since when. Resume installs
-the declared render, not the moved copies. Nothing resumes by itself, so do not leave it.
+the declared render, not the moved copies, and the local file as it stands now, so check the
+diff it prints. `policy apply` also clears a suspension. Nothing resumes by itself, so do not
+leave it.
 
 ### Updating pins
 
@@ -983,8 +993,9 @@ to have and store it where your shell reads secrets from; never put it in a trac
    exact pinned command; a ToolHive-managed server has a `url` with its fixed loopback
    port; a first-party remote server has a `url` with its exact HTTPS URL (Atlassian).
    Never `serverName` — it is a label the user assigns, so any server can
-   claim it. `tests/mcp-policy.sh` rejects an unpinned spec, a `serverName`
-   allowlist entry and a wildcard loopback port or a wildcard in any other URL. A server
+   claim it. `tests/mcp-policy.sh` rejects an unpinned spec (a `--package`, `-p` or
+   `--from` value included), a `serverName` allowlist entry, a `*` anywhere in a URL and
+   a URL with userinfo (`@` before the host). A server
    for one machine goes in the local file instead.
 4. **Apply and verify**, then restart the agent.
 
