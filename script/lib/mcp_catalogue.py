@@ -56,6 +56,9 @@ def spec_is_pinned(arg):
 # Resolver flags whose value names a package: npm exec --package/-p, uvx --from. Each one is a
 # package spec too, so it must be pinned, or `npx --package=evil safe@1.0` runs evil unpinned.
 VALUE_FLAGS = ("--package", "-p", "--from")
+# The only other flags allowed before the package spec. Anything else (--with, --registry,
+# --with-requirements, ...) lets a pinned spec run unpinned code or fetch from elsewhere (ADR-060).
+NO_VALUE_FLAGS = ("-y", "--yes", "-q", "--quiet")
 
 
 def resolver_scan(command):
@@ -79,7 +82,15 @@ def resolver_scan(command):
                 problems.append(
                     f"{program} {flag} {value!r} is unpinned; require an explicit version (ADR-006)"
                 )
-        elif not arg.startswith("-"):
+        elif arg in NO_VALUE_FLAGS:
+            pass
+        elif arg.startswith("-"):
+            problems.append(
+                f"{program} flag {flag} is not allowed before the package spec;"
+                " only -y, --yes, -q, --quiet and pinned --package/-p/--from are"
+            )
+            return None, problems
+        else:
             # The first non-flag argument is the package spec; everything after it belongs to
             # the server being run, not to the resolver.
             return index, problems

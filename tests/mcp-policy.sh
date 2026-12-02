@@ -291,6 +291,15 @@ CASES = [
     ("--from 'evil' is unpinned", "command", ["uvx", "--from", "evil", "safe@1.0"]),
     ("--from 'evil' is unpinned", "command", ["uvx", "--from=evil", "safe@1.0"]),
     ("--package names no value", "command", ["npx", "-y", "--package"]),
+    # Any other flag before the package spec can run unpinned code (ADR-060): fail closed.
+    ("uvx flag --with is not allowed before the package spec", "command", ["uvx", "--with=evil", "safe@1.0"]),
+    ("uvx flag --with is not allowed before the package spec", "command", ["uvx", "--with", "evil@1", "safe"]),
+    ("npx flag --registry is not allowed before the package spec", "command",
+     ["npx", "-y", "--registry=https://evil.example", "safe@1.0"]),
+    ("npx flag --registry is not allowed before the package spec", "command",
+     ["npx", "--registry", "https://evil.example", "safe@1.0"]),
+    ("uvx flag --with-requirements is not allowed before the package spec", "command",
+     ["uvx", "--with-requirements", "r.txt", "safe@1.0"]),
 ]
 
 
@@ -331,6 +340,12 @@ PY
 printf '%s\n' '[{ "name": "a", "source": "user", "command": ["npx", "-y", "--package=evil@1.0", "safe@1.0"] }]' >"$fixture"
 python3 "$CAT_PY" validate "$fixture" || {
   echo 'A pinned --package value was refused.' >&2
+  exit 1
+}
+# ...flags after the package spec belong to the server, and -y/--yes/-q/--quiet are allowed before it.
+printf '%s\n' '[{ "name": "a", "source": "user", "command": ["npx", "-y", "--package=@scope/x@1.2.3", "x@1.0.0"] }, { "name": "b", "source": "user", "command": ["npx", "--yes", "-q", "pkg@1.0.0", "--port", "3000"] }]' >"$fixture"
+python3 "$CAT_PY" validate "$fixture" || {
+  echo 'An allowed flag before or after the package spec was refused.' >&2
   exit 1
 }
 
