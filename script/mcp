@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# The MCP command: policy installation today, more subcommands to follow.
+#
+#   mcp policy apply      install the declared policy and the machine-local drop-in
+#   mcp policy dry-run    print the commands that would run, change nothing
+#   mcp policy diff       installed versus declared
+#   mcp policy verify     non-zero when drifted, missing or suspended
+#   mcp policy suspend    move the policy aside so Claude Code loads any MCP server
+#   mcp policy resume     reinstall the declared policy after a suspension
+#
+# mcp/catalogue.json is the source; mcp/managed-settings.json is its committed render and
+# is what the managed settings tier receives. That tier cannot be overridden by any user,
+# project or local setting, so the approved catalogue cannot be widened from a config file.
+# Servers that belong to this machine only live in mcp-local.json and are installed as a
+# managed-settings.d drop-in, so they are allowed without touching the reviewed file.
+#
+# The writes need administrator privileges because the target is a system path. Each
+# command is shown and confirmed rather than elevating silently.
+set -Eeuo pipefail
+IFS=$'\n\t'
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+
+CATALOGUE="$ROOT/mcp/catalogue.json"
+DECLARED="$ROOT/mcp/managed-settings.json"
+HELPER="$ROOT/script/lib/mcp_catalogue.py"
+LOCAL_FILE="${MCP_LOCAL_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-mac/mcp-local.json}"
+POLICY_DIR="${MCP_POLICY_DIR:-/Library/Application Support/ClaudeCode}"
+TARGET="$POLICY_DIR/managed-settings.json"
+DROPIN_DIR="$POLICY_DIR/managed-settings.d"
+DROPIN="$DROPIN_DIR/50-local.json"
+SUSPENDED="$POLICY_DIR/suspended"
+STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/security-ai-workstation"
+
+WORK=""
+cleanup() {
+  [[ -z "$WORK" ]] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'USAGE'
+Usage: script/mcp <command>
+
+Commands:
+  policy apply | dry-run | diff | verify | suspend | resume
+USAGE
+}
+
+policy_usage() {
+  cat <<'USAGE'
+Usage: script/mcp policy <apply|dry-run|diff|verify|suspend|resume>
+
+  apply     install the declared policy and the machine-local drop-in; clears a suspension
+  dry-run   print the commands that would run, change nothing
+  diff      show the installed policy against the declared one
+  verify    non-zero when the policy is missing, drifted or suspended
+  suspend   move the policy aside; Claude Code then loads any MCP server
+  resume    reinstall the declared policy after a suspension
+USAGE
+}
+
+work_dir() {
+  [[ -n "$WORK" ]] || WORK="$(mktemp -d)"
+  printf '%s\n' "$WORK"
+}
+
+require_darwin() {
+  # MCP_POLICY_DIR is a test override that points at a scratch directory.
+  [[ -n "${MCP_POLICY_DIR:-}" || "$(uname -s)" == Darwin ]] || die "macOS is required for this mode."
+}
+
+have_local() {
+  [[ -f "$LOCAL_FILE" ]]
+}
+
+# Never install a policy that would not pass the repository's own checks, and never
+# install a local file that breaks the catalogue's rules.
+validate_declared() {
+  [[ -f "$DECLARED" ]] || die "Declared policy is missing: $DECLARED"
+  bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
+    die "Declared policy failed validation; run tests/mcp-policy.sh for detail."
+}
+
+validate_local() {
+  have_local || return 0
+  python3 "$HELPER" validate "$LOCAL_FILE" --local --catalogue "$CATALOGUE" ||
+    die "The local MCP file failed validation: $LOCAL_FILE"
+}
+
+# Render the drop-in into the work directory and print its path.
+render_dropin() {
+  local out
+  out="$(work_dir)/50-local.json"
+  python3 "$HELPER" render-dropin "$LOCAL_FILE" >"$out"
+  printf '%s\n' "$out"
+}
+
+is_suspended() {
+  [[ -d "$SUSPENDED" ]]
+}
+
+# The UTC time of the suspension, taken from the stamp on the moved files.
+suspended_since() {
+  local file stamp
+  for file in "$SUSPENDED"/*; do
+    [[ -e "$file" ]] || continue
+    stamp="${file##*.}"
+    if [[ "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
+      printf '%s-%s-%sT%s:%s:%sZ\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" \
+        "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}"
+      return 0
+    fi
+  done
+  printf 'an unknown time\n'
+}
+
+# The commands apply would run, one per line, quoted for display.
+plan_commands() {
+  printf 'sudo mkdir -p %q\n' "$POLICY_DIR"
+  printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DECLARED" "$TARGET"
+  if have_local; then
+    printf 'sudo mkdir -p %q\n' "$DROPIN_DIR"
+    printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$(render_dropin)" "$DROPIN"
+  elif [[ -f "$DROPIN" ]]; then
+    printf 'sudo rm %q\n' "$DROPIN"
+  fi
+  if is_suspended; then
+    printf 'sudo rm -r %q\n' "$SUSPENDED"
+  fi
+}
+
+snapshot_file() {
+  local file="$1" label="$2" snapshot
+  [[ -f "$file" ]] || return 0
+  mkdir -p "$STATE_DIR"
+  snapshot="$STATE_DIR/$label.before.$(date +%Y%m%d-%H%M%S).json"
+  # No sudo: the files are installed world-readable (644), and redirecting a sudo'd
+  # read would write as the user anyway.
+  cat "$file" >"$snapshot"
+  chmod 600 "$snapshot"
+  log "Recorded the previous $label in $snapshot"
+}
+
+# Shared by apply and resume: install the declared state, remove what is no longer
+# declared, and clear a suspension.
+install_policy() {
+  local prompt="$1"
+  require_darwin
+  validate_declared
+  validate_local
+
+  printf 'These commands require sudo:\n'
+  plan_commands
+  confirm "$prompt" || die "Cancelled."
+
+  # Record what was there before, so a policy change is reversible.
+  snapshot_file "$TARGET" managed-settings
+  snapshot_file "$DROPIN" 50-local
+
+  sudo mkdir -p "$POLICY_DIR"
+  sudo install -m 644 -o root -g wheel "$DECLARED" "$TARGET"
+  if have_local; then
+    sudo mkdir -p "$DROPIN_DIR"
+    sudo install -m 644 -o root -g wheel "$(render_dropin)" "$DROPIN"
+  elif [[ -f "$DROPIN" ]]; then
+    sudo rm "$DROPIN"
+  fi
+  if is_suspended; then
+    sudo rm -r "$SUSPENDED"
+  fi
+}
+
+do_apply() {
+  install_policy "Install the declared MCP policy?"
+  success "Installed the MCP policy. Restart any running agent for it to take effect."
+  log "Confirm with: claude mcp list"
+}
+
+do_dry_run() {
+  validate_declared
+  validate_local
+  plan_commands
+}
+
+do_diff() {
+  require_darwin
+  if is_suspended; then
+    warn "The MCP policy is suspended since $(suspended_since)."
+  fi
+  if [[ ! -f "$TARGET" ]]; then
+    warn "No policy is installed at $TARGET."
+    log "Declared policy:"
+    cat "$DECLARED"
+  elif diff -u "$TARGET" "$DECLARED"; then
+    success "Installed policy matches the declared policy."
+  else
+    log "The installed policy differs from the declared policy (- installed, + declared)."
+  fi
+  if have_local; then
+    if [[ ! -f "$DROPIN" ]]; then
+      log "The local drop-in $DROPIN is not installed."
+    elif diff -u "$DROPIN" <(python3 "$HELPER" render-dropin "$LOCAL_FILE"); then
+      success "Installed drop-in matches the local file."
+    else
+      log "The installed drop-in differs from the local file (- installed, + declared)."
+    fi
+  elif [[ -f "$DROPIN" ]]; then
+    log "The drop-in $DROPIN is installed but no local file declares it."
+  fi
+}
+
+do_verify() {
+  require_darwin
+  if is_suspended; then
+    die "Claude Code MCP policy SUSPENDED since $(suspended_since); run script/mcp policy resume"
+  fi
+  [[ -f "$TARGET" ]] || die "No MCP policy is installed at $TARGET."
+  cmp -s "$TARGET" "$DECLARED" ||
+    die "The installed MCP policy has drifted from $DECLARED; run script/mcp policy diff."
+  if have_local; then
+    validate_local
+    [[ -f "$DROPIN" ]] || die "The local drop-in is not installed at $DROPIN; run script/mcp policy apply."
+    cmp -s "$DROPIN" <(python3 "$HELPER" render-dropin "$LOCAL_FILE") ||
+      die "The installed drop-in $DROPIN has drifted from $LOCAL_FILE; run script/mcp policy diff."
+  elif [[ -f "$DROPIN" ]]; then
+    die "The drop-in $DROPIN is installed but no local file declares it; run script/mcp policy apply."
+  fi
+  success "The installed MCP policy matches the declared policy."
+}
+
+do_suspend() {
+  require_darwin
+  if is_suspended; then
+    die "The MCP policy is already suspended since $(suspended_since)."
+  fi
+  if [[ ! -f "$TARGET" && ! -f "$DROPIN" ]]; then
+    die "No MCP policy is installed; nothing to suspend."
+  fi
+  local stamp
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  printf 'These commands require sudo:\n'
+  printf 'sudo mkdir -p %q\n' "$SUSPENDED"
+  [[ ! -f "$TARGET" ]] || printf 'sudo mv %q %q\n' "$TARGET" "$SUSPENDED/managed-settings.json.$stamp"
+  [[ ! -f "$DROPIN" ]] || printf 'sudo mv %q %q\n' "$DROPIN" "$SUSPENDED/50-local.json.$stamp"
+  confirm "Suspend the MCP policy? Claude Code will load any MCP server until you run script/mcp policy resume." ||
+    die "Cancelled."
+  sudo mkdir -p "$SUSPENDED"
+  [[ ! -f "$TARGET" ]] || sudo mv "$TARGET" "$SUSPENDED/managed-settings.json.$stamp"
+  [[ ! -f "$DROPIN" ]] || sudo mv "$DROPIN" "$SUSPENDED/50-local.json.$stamp"
+  warn "The MCP policy is suspended. Run script/mcp policy resume to restore it."
+}
+
+do_resume() {
+  require_darwin
+  is_suspended || die "The MCP policy is not suspended."
+  # Reinstalls the declared state, not the moved copies: what was suspended may have
+  # been edited while it sat there, and the reviewed state is the one to return to.
+  install_policy "Resume the MCP policy from the declared state?"
+  success "Resumed the MCP policy. Restart any running agent for it to take effect."
+}
+
+policy_main() {
+  local sub="${1:-}"
+  case "$sub" in
+    apply) do_apply ;;
+    dry-run) do_dry_run ;;
+    diff) do_diff ;;
+    verify) do_verify ;;
+    suspend) do_suspend ;;
+    resume) do_resume ;;
+    --help | -h)
+      policy_usage
+      ;;
+    *)
+      policy_usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    policy)
+      shift
+      policy_main "$@"
+      ;;
+    --help | -h)
+      usage
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"
