@@ -34,6 +34,8 @@ export MCP_POLICY_DIR="$TMP/policy"
 export MCP_LOCAL_FILE="$TMP/local/mcp-local.json"
 export XDG_CONFIG_HOME="$TMP/config"
 MCP="$ROOT/script/mcp"
+# The real catalogue and its render must be untouched at the end, whatever else is in mcp/.
+REAL_SUMS="$(cksum "$ROOT/mcp/catalogue.json" "$ROOT/mcp/managed-settings.json")"
 MANAGED="$MCP_POLICY_DIR/managed-settings.json"
 DROPIN="$MCP_POLICY_DIR/managed-settings.d/50-local.json"
 SUSPENDED="$MCP_POLICY_DIR/suspended"
@@ -342,7 +344,21 @@ cmp -s "$RENDER" "$FIXED_RENDER" || fail 'repin --dry-run changed the render'
 
 "$RMCP" repin playwright >"$TMP/repin.out"
 grep -qF '"@playwright/mcp@0.0.90"' "$CAT" || fail 'repin did not rewrite the playwright pin'
-diff <(printf '%s\n' "${before//@playwright\/mcp@0.0.86/@playwright\/mcp@0.0.90}") "$CAT" >/dev/null || fail 'repin changed more than the playwright version'
+# Parsed JSON, not bash pattern substitution (its escaping differs between bash versions):
+# the repinned catalogue is the original with exactly one argument changed.
+printf '%s\n' "$before" >"$TMP/cat.original"
+python3 - "$TMP/cat.original" "$CAT" <<'PY' || fail 'repin changed more than the playwright version'
+import json
+import sys
+
+old = json.load(open(sys.argv[1]))
+new = json.load(open(sys.argv[2]))
+for entry in old:
+    if entry["name"] == "playwright":
+        entry["command"] = [a.replace("@playwright/mcp@0.0.86", "@playwright/mcp@0.0.90") for a in entry["command"]]
+if old != new or new[9]["command"][-1] != "@playwright/mcp@0.0.90":
+    sys.exit(1)
+PY
 diff <(python3 "$REPO/script/lib/mcp_catalogue.py" canonical "$CAT") "$CAT" >/dev/null || fail 'the repinned catalogue is not canonical'
 diff <(python3 "$REPO/script/lib/mcp_catalogue.py" render-policy "$CAT") "$RENDER" >/dev/null || fail 'repin did not re-render managed-settings.json'
 grep -qxF 'Make the same change in setup-dev-win (mcp\catalogue.json) and setup-dev-linux-wsl (mcp/catalogue.json):' "$TMP/repin.out" || fail 'repin footer is missing'
@@ -353,7 +369,7 @@ grep -qxF 'Next: commit, then script/mcp policy apply && script/mcp install play
 fixture https://registry.npmjs.org/@upstash/context7-mcp '{"dist-tags":{"latest":"4.10.0"}}'
 "$RMCP" repin context7 >/dev/null
 grep -qF '"@upstash/context7-mcp@4.10.0"' "$CAT" || fail 'repin mangled the scoped package'
-git -C "$ROOT" diff --quiet -- mcp || fail 'the real working tree was modified by a repin test'
+[[ "$(cksum "$ROOT/mcp/catalogue.json" "$ROOT/mcp/managed-settings.json")" == "$REAL_SUMS" ]] || fail 'the real mcp/ files were modified by a repin test'
 
 # refusals
 expect_failure "chrome-devtools's pin follows its plugin" "$RMCP" repin chrome-devtools
