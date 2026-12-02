@@ -237,6 +237,97 @@ if grep -q 'mcp-remote' "$POLICY"; then
   exit 1
 fi
 
+# The named catalogue is the source; the managed policy is its committed render. A hand edit
+# to either one is drift, so the render must reproduce the committed file byte for byte.
+CATALOGUE="$ROOT/mcp/catalogue.json"
+CAT_PY="$ROOT/script/lib/mcp_catalogue.py"
+[[ -f "$CATALOGUE" ]] || {
+  echo "Missing $CATALOGUE" >&2
+  exit 1
+}
+python3 "$CAT_PY" validate "$CATALOGUE"
+if ! diff <(python3 "$CAT_PY" render-policy "$CATALOGUE") "$POLICY" >/dev/null; then
+  echo "$POLICY differs from the render of $CATALOGUE." >&2
+  echo "Edit the catalogue, then: python3 script/lib/mcp_catalogue.py render-policy mcp/catalogue.json > mcp/managed-settings.json" >&2
+  exit 1
+fi
+if ! diff <(python3 "$CAT_PY" canonical "$CATALOGUE") "$CATALOGUE" >/dev/null; then
+  echo "$CATALOGUE is not in the canonical formatting (python3 $CAT_PY canonical)." >&2
+  exit 1
+fi
+expected_names='context7 fetch git sequential-thinking atlassian slack context7-remote context7-plugin chrome-devtools playwright github gmail google-calendar google-drive google-docs google-sheets google-slides excalidraw claude-docs'
+actual_names="$(python3 "$CAT_PY" rows "$CATALOGUE" | cut -f1 | tr '\n' ' ')"
+[[ "$actual_names" == "$expected_names " ]] || {
+  echo "The catalogue names are not the expected 19, in order: $actual_names" >&2
+  exit 1
+}
+playwright_row="$(python3 "$CAT_PY" rows "$CATALOGUE" | grep '^playwright	')"
+[[ "$playwright_row" == $'playwright\tuser\tcommand\tnpx -y @playwright/mcp@0.0.86\tnpm\t@playwright/mcp\t0.0.86\tcatalogue' ]] || {
+  echo "Unexpected rows output for playwright: $playwright_row" >&2
+  exit 1
+}
+
+# One defect per fixture, each refused with its word in the message.
+expect_refused() { # <word> <json>
+  local word="$1" body="$2" err
+  printf '%s\n' "$body" >"$fixture"
+  if err="$(python3 "$CAT_PY" validate "$fixture" 2>&1 >/dev/null)"; then
+    echo "The catalogue validator accepted a ${word} defect: $body" >&2
+    exit 1
+  fi
+  grep -qF "$word" <<<"$err" || {
+    echo "The catalogue validator refused $body, but not for '$word':" >&2
+    echo "$err" >&2
+    exit 1
+  }
+}
+good='{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }'
+expect_refused duplicate "[$good, $good]"
+expect_refused name '[{ "name": "Bad_Name", "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }]'
+expect_refused source '[{ "name": "a", "source": "cli", "command": ["npx", "-y", "pkg@1.0.0"] }]'
+expect_refused connector '[{ "name": "a", "source": "connector", "command": ["npx", "-y", "pkg@1.0.0"] }]'
+expect_refused keys '[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0"], "url": "https://x.example/mcp" }]'
+expect_refused unpinned '[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@latest"] }]'
+expect_refused wildcard '[{ "name": "a", "source": "user", "url": "https://*.example.com/mcp" }]'
+expect_refused plaintext '[{ "name": "a", "source": "user", "url": "http://example.com/mcp" }]'
+expect_refused wildcard '[{ "name": "a", "source": "user", "url": "http://127.0.0.1:*/mcp" }]'
+
+# The local file: source may be omitted, a catalogue name is refused, and a loopback http
+# url needs an explicit numeric port.
+printf '%s\n' '[{ "name": "mine", "command": ["uvx", "tool@1.0"] }, { "name": "loop", "url": "http://127.0.0.1:8080/mcp" }]' >"$fixture"
+python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE"
+printf '%s\n' '[{ "name": "fetch", "command": ["uvx", "tool@1.0"] }]' >"$fixture"
+if python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE" >/dev/null 2>&1; then
+  echo 'A local entry named like a catalogue entry was accepted.' >&2
+  exit 1
+fi
+printf '%s\n' '[{ "name": "loop", "url": "http://localhost/mcp" }]' >"$fixture"
+if python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE" >/dev/null 2>&1; then
+  echo 'A loopback http url without a port was accepted.' >&2
+  exit 1
+fi
+
+# render-dropin, and set-version touching only the version (a scoped package keeps its scope).
+printf '%s\n' '[{ "name": "mine", "command": ["uvx", "tool@1.0"] }]' >"$fixture"
+[[ "$(python3 "$CAT_PY" render-dropin "$fixture")" == $'{\n  "allowedMcpServers": [\n    { "serverCommand": ["uvx", "tool@1.0"] }\n  ]\n}' ]] || {
+  echo 'render-dropin output changed.' >&2
+  exit 1
+}
+copy="$(mktemp)"
+cp "$CATALOGUE" "$copy"
+python3 "$CAT_PY" set-version "$copy" playwright 0.0.99
+diff <(sed 's/@playwright\/mcp@0.0.86/@playwright\/mcp@0.0.99/' "$CATALOGUE") "$copy" >/dev/null || {
+  echo 'set-version changed more than the playwright version.' >&2
+  rm -f "$copy"
+  exit 1
+}
+if python3 "$CAT_PY" set-version "$copy" atlassian 1.0 >/dev/null 2>&1; then
+  echo 'set-version accepted a url entry.' >&2
+  rm -f "$copy"
+  exit 1
+fi
+rm -f "$copy"
+
 # ToolHive is optional, so the lock file may legitimately be absent. When it is
 # present it must be a complete pin: a version with no digest is not a pin.
 if [[ ! -f "$LOCK" ]]; then

@@ -320,24 +320,23 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 
-# The MCP catalogue: every spec is "<resolver> ... <name>@<version>" and the resolver
-# decides the registry. tests/mcp-policy.sh already guarantees the version is present.
-settings = json.loads((root / "mcp" / "managed-settings.json").read_text())
-for entry in settings.get("allowedMcpServers", []):
-    if "serverUrl" in entry:
+# The MCP catalogue: the module resolves each spec's registry, package and version, and
+# tests/mcp-policy.sh already guarantees every command is pinned.
+import subprocess
+
+catalogue = subprocess.run(
+    [sys.executable, str(root / "script" / "lib" / "mcp_catalogue.py"), "rows",
+     str(root / "mcp" / "catalogue.json")],
+    check=True, capture_output=True, text=True,
+).stdout
+for rowline in catalogue.splitlines():
+    _name, _source, kind, entry, registry, package, version, _origin = rowline.split("\t")
+    if kind == "url":
         # A remote endpoint has no version to pin or to compare, so there is nothing to
         # resolve; the loop below says so rather than skipping it in silence.
-        print(f"url\t{entry['serverUrl']}\t")
-        continue
-    command = entry.get("serverCommand") or []
-    registry = {"npx": "npm", "uvx": "pypi"}.get(command[0] if command else "")
-    if not registry:
-        continue
-    for argument in command[1:]:
-        match = re.fullmatch(r"(@?[\w./-]+)@([\w.-]+)", argument)
-        if match:
-            print(f"{registry}\t{match.group(1)}\t{match.group(2)}")
-            break
+        print(f"url\t{entry}\t")
+    elif registry != "-":
+        print(f"{registry}\t{package}\t{version}")
 
 # The two template-declared pins. Read as text on purpose: rendering a chezmoi template
 # needs chezmoi and a config, and the pin is a literal in both files either way.
