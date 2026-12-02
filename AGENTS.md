@@ -90,7 +90,8 @@ Homebrew formula exists.
 ## Sources of truth
 
 - `profiles/*.Brewfile`: host packages and native GUI applications.
-- `mcp/managed-settings.json`: the approved MCP server catalogue.
+- `mcp/catalogue.json`: the approved MCP server catalogue; `mcp/managed-settings.json`
+  is its committed render (ADR-060).
 - `mcp/toolhive.lock`: the pinned ToolHive release and its digests.
 - `vm/tart.lock`: the pinned Tart release, its digest and its signing team.
 - `agent-tools/*.lock`: pinned images for containerised agent tools (ADR-043),
@@ -172,6 +173,7 @@ REQUIRE_LINTERS=1 REQUIRE_CHEZMOI=1 ./script/test   # what CI runs; no silent sk
 ./script/macos-defaults --diff
 ./script/hardening-check --strict
 ./script/container-substrate --verify
+./script/mcp policy verify
 chezmoi diff
 ```
 

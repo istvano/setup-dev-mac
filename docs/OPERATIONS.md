@@ -872,16 +872,27 @@ code every time an agent starts. Two controls apply instead (ADR-029): an
 approved catalogue that Claude Code enforces, and container isolation that
 applies to every agent.
 
+The command is `script/mcp` (ADR-060). `mcp/catalogue.json` is the source of truth; the
+committed `mcp/managed-settings.json` is its render, and a test fails when they differ.
+
+```bash
+./script/mcp list                       # catalogue and local servers, and whether each is registered
+./script/mcp install NAME...|--all      # register user-source servers with Claude Code
+./script/mcp versions                   # each pin against the latest release; changes nothing
+./script/mcp repin NAME...|--all [--dry-run]   # move catalogue pins; never commits
+./script/mcp policy apply | dry-run | diff | verify | suspend | resume
+```
+
 ### Install the policy
 
 ```bash
-./script/mcp-policy --dry-run    # the exact privileged commands
-./script/mcp-policy --diff       # installed versus declared
-./script/mcp-policy apply        # confirms before writing the system path
-./script/mcp-policy --verify     # non-zero on drift
+./script/mcp policy dry-run    # the exact privileged commands
+./script/mcp policy diff       # installed versus declared
+./script/mcp policy apply      # confirms before writing the system path
+./script/mcp policy verify     # non-zero on drift, a missing policy or a suspension
 ```
 
-`script/hardening-check` runs `--verify`, so a drifted or missing policy fails
+`script/hardening-check` runs `verify`, so a drifted, missing or suspended policy fails
 the audit.
 
 Prove it is in force. The second command must be refused by policy before
@@ -889,8 +900,83 @@ anything is contacted, so the URL does not need to be real:
 
 ```bash
 claude mcp list
-claude mcp add --transport http test https://example.com/mcp
+claude mcp add --transport http probe https://example.com/mcp
 ```
+
+### Machine-local servers
+
+A project server that names a private host or a machine path does not belong in the
+catalogue. Put it in `~/.config/setup-dev-mac/mcp-local.json` (override with
+`MCP_LOCAL_FILE`). The file is untracked and the shape is the catalogue's; `source` may be
+omitted and means `user`. The values below are examples only:
+
+```json
+[
+  { "name": "my-project-api", "url": "http://127.0.0.1:5055/mcp" },
+  { "name": "my-local-tool", "source": "user", "command": ["/path/to/server", "--stdio"] }
+]
+```
+
+The catalogue's rules apply: pinned `npx` and `uvx` specs, no wildcard, no `serverName`. A
+name must not equal a catalogue name, and plaintext `http` is accepted only on loopback with
+an explicit numeric port. `policy apply` writes the file as
+`/Library/Application Support/ClaudeCode/managed-settings.d/50-local.json`. An invalid file
+fails closed: nothing is written and the entry is named. Remove the file and apply again to
+remove the drop-in. Then register the server with `./script/mcp install NAME`;
+`./script/mcp install --all` includes the local entries.
+
+The drop-in widens the allowlist on this machine, so the file must be yours and not writable
+by group or others (`chmod 600` is fine). Before the sudo prompt, `apply` and `resume` print
+the entries it allows and a diff against the installed drop-in, or on resume the suspended
+one: read it. The render is checked again after the root-owned copy is made and is renamed
+into place only if it is exactly what was shown. `policy verify` fails on any other `*.json`
+in `managed-settings.d` and names it; review and remove it.
+
+### Suspend and resume
+
+Set the policy aside to read what a session would otherwise hide, such as the claude.ai
+connector URLs, and put it back afterwards:
+
+```bash
+./script/mcp policy suspend    # confirms; moves the policy and drop-in into suspended/
+claude mcp list                # Claude Code now loads any MCP server
+./script/mcp policy resume     # installs the declared policy and local file
+```
+
+While suspended, `./script/mcp policy verify` exits 1 and says since when. Resume installs
+the declared render, not the moved copies, and the local file as it stands now, so check the
+diff it prints. `policy apply` also clears a suspension. Nothing resumes by itself, so do not
+leave it.
+
+### Updating pins
+
+```bash
+./script/mcp versions                 # which pins are behind
+./script/mcp repin --all              # or NAME...; --dry-run shows the change
+git diff                              # review, then commit and open the PR
+./script/mcp policy apply
+./script/mcp install --all
+```
+
+`repin` prints the same change to make in setup-dev-win (`mcp\catalogue.json`) and
+setup-dev-linux-wsl (`mcp/catalogue.json`). A `plugin` pin follows its plugin, so a plugin
+update that moves chrome-devtools needs a catalogue edit by hand.
+
+### Playwright
+
+The Playwright plugin starts `@playwright/mcp@latest`, which the policy refuses. Once per
+machine, disable the plugin and register the pinned server instead:
+
+```bash
+claude plugin disable playwright@claude-plugins-official
+./script/mcp install playwright
+```
+
+### The GitHub plugin
+
+The plugin is allowed but connects only when `GITHUB_PERSONAL_ACCESS_TOKEN` is set in the
+environment Claude Code starts from. Create a fine-grained token with the access you want it
+to have and store it where your shell reads secrets from; never put it in a tracked file.
 
 ### Add a server
 
@@ -902,13 +988,15 @@ claude mcp add --transport http test https://example.com/mcp
    ```
 
 2. **Pin it.** Resolve the version; never `@latest`.
-3. **Allowlist it** in `mcp/managed-settings.json`. Which key depends on how it
-   runs: a direct stdio server uses `serverCommand` with the exact pinned
-   command; a ToolHive-managed server uses `serverUrl` with its fixed loopback
-   port; a first-party remote server uses `serverUrl` with its exact HTTPS URL
-   (Atlassian). Never `serverName` — it is a label the user assigns, so any server can
-   claim it. `tests/mcp-policy.sh` rejects an unpinned spec, a `serverName`
-   allowlist entry and a wildcard loopback port or a wildcard in any other URL.
+3. **Catalogue it** in `mcp/catalogue.json` with a `source`, then render
+   `mcp/managed-settings.json` from it. A direct stdio server has a `command` with the
+   exact pinned command; a ToolHive-managed server has a `url` with its fixed loopback
+   port; a first-party remote server has a `url` with its exact HTTPS URL (Atlassian).
+   Never `serverName` — it is a label the user assigns, so any server can
+   claim it. `tests/mcp-policy.sh` rejects an unpinned spec (a `--package`, `-p` or
+   `--from` value included), a `serverName` allowlist entry, a `*` anywhere in a URL and
+   a URL with userinfo (`@` before the host). A server
+   for one machine goes in the local file instead.
 4. **Apply and verify**, then restart the agent.
 
 **Moving Atlassian off `mcp-remote` (ADR-059).** The repository deletes nothing in your
@@ -971,8 +1059,8 @@ Order matters. `allowManagedMcpServersOnly` is true, so a server that is not on
 the allowlist will not load even after ToolHive registers it:
 
 ```bash
-# 1. add {"serverUrl": "http://127.0.0.1:8123/mcp"} to mcp/managed-settings.json
-./script/mcp-policy apply          # 2. policy first
+# 1. add the URL http://127.0.0.1:8123/mcp to mcp-local.json (or the catalogue)
+./script/mcp policy apply          # 2. policy first
 thv client register claude-code    # 3. then point the client at the URL
                                    # 4. restart the agent
 claude mcp list                    # 5. confirm it loaded

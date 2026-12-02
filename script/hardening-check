@@ -165,10 +165,11 @@ fi
 echo
 echo '== MCP policy =='
 if [[ -f "$ROOT/mcp/managed-settings.json" ]]; then
-  if "$ROOT/script/mcp-policy" --verify >/dev/null 2>&1; then
+  # The test overrides are unset so the audit always reads the real system path.
+  if env -u MCP_POLICY_DIR -u MCP_LOCAL_FILE "$ROOT/script/mcp" policy verify >/dev/null 2>&1; then
     pass 'Installed MCP policy matches the declared approved catalogue.'
   else
-    fail 'MCP policy is missing or has drifted; run script/mcp-policy --diff.'
+    fail 'MCP policy is missing, drifted or suspended; run script/mcp policy verify.'
   fi
 else
   review 'No declared MCP policy found in the repository.'

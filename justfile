@@ -124,10 +124,10 @@ snapshot:
 
 # Install the declared MCP approved catalogue (needs sudo for the system path).
 mcp-policy:
-  ./script/mcp-policy apply
+  ./script/mcp policy apply
 
 mcp-verify:
-  ./script/mcp-policy --verify
+  ./script/mcp policy verify
 
 # Install ToolHive from the release pinned in mcp/toolhive.lock.
 toolhive:

@@ -283,7 +283,7 @@ protected, and Screen Recording cannot be pre-granted even with a configuration 
 ```
 
 A fresh machine is expected to fail the FileVault check until you enable it, and the MCP
-policy check until you run `just mcp-policy`.
+policy check until you run `just mcp-policy` (`./script/mcp policy apply`).
 
 ---
 
@@ -293,6 +293,9 @@ policy check until you run `just mcp-policy`.
   registry. It is a standing memory cost, so it is deliberately not part of the install.
 - **The MCP policy** — `just mcp-policy` installs the allowlist to `/Library`. Read
   [`mcp/README.md`](../mcp/README.md) first: it governs which MCP servers may run at all.
+  Then `claude plugin disable playwright@claude-plugins-official` and
+  `./script/mcp install playwright`, and, for servers only this machine uses, create
+  `~/.config/setup-dev-mac/mcp-local.json` (see [Operations](OPERATIONS.md#mcp-servers)).
 - **Backups** — `restic` and `rclone` are installed but no repository exists yet.
 - **Rosetta 2** — `./script/install-rosetta` (or `just rosetta`) shows Apple's licence and
   verifies the install. Optional, and never run for you; the container substrate refuses

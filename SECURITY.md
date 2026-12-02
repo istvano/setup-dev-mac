@@ -56,10 +56,16 @@ as you would a package, not as a configuration value:
 
 1. inspect the tools it exposes with `mcp-inspector` before trusting it
 2. pin an explicit version; `@latest` is rejected by `tests/mcp-policy.sh`
-3. allowlist it by `serverCommand` or `serverUrl` in `mcp/managed-settings.json`
+3. add it to `mcp/catalogue.json`, which renders `mcp/managed-settings.json` as a
+   `serverCommand` or `serverUrl` entry
    — never by `serverName`, which any server can claim
-4. run it under ToolHive so it holds no host credentials
-5. review the Codex and opencode configurations by hand: only Claude Code
+4. a server that names a private host or a machine path goes in the untracked
+   `~/.config/setup-dev-mac/mcp-local.json` instead. It is installed as a
+   `managed-settings.d` drop-in and widens the allowlist on this machine only, under the
+   same rules. It must be yours and not group- or world-writable, and `script/mcp policy
+   apply` and `resume` show its entries, and the diff, before the sudo prompt
+5. run it under ToolHive so it holds no host credentials
+6. review the Codex and opencode configurations by hand: only Claude Code
    enforces the allowlist
 
 ## Secrets

@@ -1,0 +1,698 @@
+#!/usr/bin/env bash
+# The MCP command: the policy, and the servers it admits.
+#
+#   mcp list              the catalogue and the local file, and what Claude Code has registered
+#   mcp install NAME...   register user-level servers with Claude Code (--all for every one)
+#   mcp versions          each pin against the latest release in npm or PyPI; read-only
+#   mcp repin NAME...     move a catalogue pin to the latest release (--all, --dry-run)
+#   mcp policy apply      install the declared policy and the machine-local drop-in
+#   mcp policy dry-run    print the commands that would run, change nothing
+#   mcp policy diff       installed versus declared
+#   mcp policy verify     non-zero when drifted, missing or suspended
+#   mcp policy suspend    move the policy aside so Claude Code loads any MCP server
+#   mcp policy resume     reinstall the declared policy after a suspension
+#
+# mcp/catalogue.json is the source; mcp/managed-settings.json is its committed render and
+# is what the managed settings tier receives. That tier cannot be overridden by any user,
+# project or local setting, so the approved catalogue cannot be widened from a config file.
+# Servers that belong to this machine only live in mcp-local.json and are installed as a
+# managed-settings.d drop-in, so they are allowed without touching the reviewed file.
+#
+# The writes need administrator privileges because the target is a system path. Each
+# command is shown and confirmed rather than elevating silently.
+set -Eeuo pipefail
+IFS=$'\n\t'
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=script/lib/common.sh
+source "$ROOT/script/lib/common.sh"
+
+CATALOGUE="$ROOT/mcp/catalogue.json"
+DECLARED="$ROOT/mcp/managed-settings.json"
+HELPER="$ROOT/script/lib/mcp_catalogue.py"
+LOCAL_FILE="${MCP_LOCAL_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/setup-dev-mac/mcp-local.json}"
+POLICY_DIR="${MCP_POLICY_DIR:-/Library/Application Support/ClaudeCode}"
+TARGET="$POLICY_DIR/managed-settings.json"
+DROPIN_DIR="$POLICY_DIR/managed-settings.d"
+DROPIN="$DROPIN_DIR/50-local.json"
+SUSPENDED="$POLICY_DIR/suspended"
+CLAUDE_CONFIG="${CLAUDE_CONFIG_FILE:-$HOME/.claude.json}"
+STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/security-ai-workstation"
+
+WORK=""
+cleanup() {
+  [[ -z "$WORK" ]] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'USAGE'
+Usage: script/mcp <command>
+
+Commands:
+  list                         the catalogue and local servers, and whether each is registered
+  install NAME...|--all        register user-source servers with Claude Code
+  versions                     compare each pin with the latest release (no changes)
+  repin NAME...|--all [--dry-run]
+                               rewrite catalogue pins to the latest release; never commits
+  policy apply | dry-run | diff | verify | suspend | resume
+USAGE
+}
+
+policy_usage() {
+  cat <<'USAGE'
+Usage: script/mcp policy <apply|dry-run|diff|verify|suspend|resume>
+
+  apply     install the declared policy and the machine-local drop-in; clears a suspension
+  dry-run   print the commands that would run, change nothing
+  diff      show the installed policy against the declared one
+  verify    non-zero when the policy is missing, drifted or suspended
+  suspend   move the policy aside; Claude Code then loads any MCP server
+  resume    reinstall the declared policy after a suspension
+USAGE
+}
+
+require_darwin() {
+  # MCP_POLICY_DIR is a test override that points at a scratch directory.
+  [[ -n "${MCP_POLICY_DIR:-}" || "$(uname -s)" == Darwin ]] || die "macOS is required for this mode."
+}
+
+have_local() {
+  [[ -f "$LOCAL_FILE" ]]
+}
+
+# Never install a policy that would not pass the repository's own checks, and never
+# install a local file that breaks the catalogue's rules.
+validate_declared() {
+  [[ -f "$DECLARED" ]] || die "Declared policy is missing: $DECLARED"
+  bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
+    die "Declared policy failed validation; run tests/mcp-policy.sh for detail."
+}
+
+validate_local() {
+  have_local || return 0
+  python3 "$HELPER" validate "$LOCAL_FILE" --local --catalogue "$CATALOGUE" ||
+    die "The local MCP file failed validation: $LOCAL_FILE"
+}
+
+# Validate the local file and render the drop-in from ONE read of it, in this shell, into a
+# private work directory; set DROPIN_SRC to the render and DROPIN_SHA to its sha256. The
+# staged root-owned copy must hash to DROPIN_SHA, so what is installed is what was shown even
+# though DROPIN_SRC stays writable by the operator while the prompt is open. Called directly,
+# never inside $(...): a subshell would lose WORK, so the trap could not remove the file.
+DROPIN_SRC=""
+DROPIN_SHA=""
+prepare_dropin() {
+  have_local || return 0
+  WORK="$(mktemp -d)"
+  DROPIN_SRC="$WORK/50-local.json"
+  DROPIN_SHA="$(python3 "$HELPER" render-dropin "$LOCAL_FILE" --local --catalogue "$CATALOGUE" --out "$DROPIN_SRC")" ||
+    die "The local MCP file failed validation: $LOCAL_FILE"
+  [[ "$DROPIN_SHA" =~ ^[0-9a-f]{64}$ && -s "$DROPIN_SRC" ]] || die "The rendered local drop-in is empty."
+}
+
+# Any drop-in other than ours, named; dotfiles too. Claude Code merges every *.json there, so
+# one can widen the allowlist or turn allowManagedMcpServersOnly off.
+OTHER_DROPINS=""
+find_other_dropins() {
+  OTHER_DROPINS=""
+  local file
+  for file in "$DROPIN_DIR"/*.json "$DROPIN_DIR"/.*.json; do
+    [[ -e "$file" && "$file" != "$DROPIN" ]] || continue
+    OTHER_DROPINS+="${OTHER_DROPINS:+ }${file##*/}"
+  done
+}
+
+# Before any confirmation: the entries the drop-in allows, and how they differ from what is
+# installed now (on resume, from the copy that was suspended).
+show_dropin() {
+  have_local || return 0
+  local base="" file
+  if is_suspended; then
+    for file in "$SUSPENDED"/50-local.json.*; do
+      [[ ! -f "$file" ]] || base="$file"
+    done
+  fi
+  [[ -n "$base" || ! -f "$DROPIN" ]] || base="$DROPIN"
+  printf 'The machine-local drop-in widens the MCP allowlist on this machine. From %s it allows:\n' "$LOCAL_FILE"
+  cat "$DROPIN_SRC"
+  if [[ -z "$base" ]]; then
+    printf 'No drop-in is installed now, so every entry above is new.\n'
+  elif cmp -s "$base" "$DROPIN_SRC"; then
+    printf 'Unchanged from %s.\n' "$base"
+  else
+    printf 'Changes from %s (- installed, + to install):\n' "$base"
+    diff -u "$base" "$DROPIN_SRC" || true
+  fi
+}
+
+is_suspended() {
+  [[ -d "$SUSPENDED" ]]
+}
+
+# The UTC time of the suspension, taken from the stamp on the moved files.
+suspended_since() {
+  local file stamp
+  for file in "$SUSPENDED"/*; do
+    [[ -e "$file" ]] || continue
+    stamp="${file##*.}"
+    if [[ "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
+      printf '%s-%s-%sT%s:%s:%sZ\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" \
+        "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}"
+      return 0
+    fi
+  done
+  printf 'an unknown time\n'
+}
+
+# The commands apply would run, one per line, quoted for display. The drop-in is staged
+# first and checked before anything is installed.
+plan_commands() {
+  printf 'sudo mkdir -p %q\n' "$POLICY_DIR"
+  if have_local; then
+    printf 'sudo mkdir -p %q\n' "$DROPIN_DIR"
+    printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DROPIN_SRC" "$DROPIN.new"
+  fi
+  printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DECLARED" "$TARGET"
+  if have_local; then
+    printf 'sudo mv %q %q\n' "$DROPIN.new" "$DROPIN"
+  elif [[ -f "$DROPIN" ]]; then
+    printf 'sudo rm %q\n' "$DROPIN"
+  fi
+  if is_suspended; then
+    printf 'sudo rm -r %q\n' "$SUSPENDED"
+  fi
+}
+
+snapshot_file() {
+  local file="$1" label="$2" snapshot
+  [[ -f "$file" ]] || return 0
+  mkdir -p "$STATE_DIR"
+  snapshot="$STATE_DIR/$label.before.$(date +%Y%m%d-%H%M%S).json"
+  # No sudo: the files are installed world-readable (644), and redirecting a sudo'd
+  # read would write as the user anyway.
+  cat "$file" >"$snapshot"
+  chmod 600 "$snapshot"
+  log "Recorded the previous $label in $snapshot"
+}
+
+# Shared by apply and resume: install the declared state, remove what is no longer
+# declared, and clear a suspension.
+install_policy() {
+  local prompt="$1"
+  require_darwin
+  validate_declared
+  prepare_dropin
+
+  show_dropin
+  printf 'These commands require sudo:\n'
+  plan_commands
+  confirm "$prompt" || die "Cancelled."
+
+  # Record what was there before, so a policy change is reversible.
+  snapshot_file "$TARGET" managed-settings
+  snapshot_file "$DROPIN" 50-local
+
+  sudo mkdir -p "$POLICY_DIR"
+  if have_local; then
+    sudo mkdir -p "$DROPIN_DIR"
+    sudo install -m 644 -o root -g wheel "$DROPIN_SRC" "$DROPIN.new"
+    # Re-read the root-owned bytes: they must be what was shown, and a plain allowlist.
+    if ! python3 "$HELPER" check-dropin "$DROPIN.new" --sha256 "$DROPIN_SHA"; then
+      sudo rm -f "$DROPIN.new" || warn "Could not remove $DROPIN.new; remove it by hand."
+      die "The staged drop-in $DROPIN.new failed its check and was removed; nothing was installed."
+    fi
+  fi
+  sudo install -m 644 -o root -g wheel "$DECLARED" "$TARGET"
+  if have_local; then
+    sudo mv "$DROPIN.new" "$DROPIN"
+  elif [[ -f "$DROPIN" ]]; then
+    sudo rm "$DROPIN"
+  fi
+  if is_suspended; then
+    sudo rm -r "$SUSPENDED"
+  fi
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] ||
+    warn "Other drop-ins in $DROPIN_DIR also widen the policy: $OTHER_DROPINS. policy verify fails until they are removed."
+}
+
+do_apply() {
+  install_policy "Install the declared MCP policy?"
+  success "Installed the MCP policy. Restart any running agent for it to take effect."
+  log "Confirm with: claude mcp list"
+}
+
+do_dry_run() {
+  validate_declared
+  prepare_dropin
+  show_dropin
+  plan_commands
+}
+
+do_diff() {
+  require_darwin
+  if is_suspended; then
+    warn "The MCP policy is suspended since $(suspended_since)."
+  fi
+  if [[ ! -f "$TARGET" ]]; then
+    warn "No policy is installed at $TARGET."
+    log "Declared policy:"
+    cat "$DECLARED"
+  elif diff -u "$TARGET" "$DECLARED"; then
+    success "Installed policy matches the declared policy."
+  else
+    log "The installed policy differs from the declared policy (- installed, + declared)."
+  fi
+  if have_local; then
+    prepare_dropin
+    if [[ ! -f "$DROPIN" ]]; then
+      log "The local drop-in $DROPIN is not installed."
+    elif diff -u "$DROPIN" "$DROPIN_SRC"; then
+      success "Installed drop-in matches the local file."
+    else
+      log "The installed drop-in differs from the local file (- installed, + declared)."
+    fi
+  elif [[ -f "$DROPIN" ]]; then
+    log "The drop-in $DROPIN is installed but no local file declares it."
+  fi
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] || warn "Other drop-ins in $DROPIN_DIR also widen the policy: $OTHER_DROPINS"
+}
+
+do_verify() {
+  require_darwin
+  if is_suspended; then
+    die "Claude Code MCP policy SUSPENDED since $(suspended_since); run script/mcp policy resume"
+  fi
+  [[ -f "$TARGET" ]] || die "No MCP policy is installed at $TARGET."
+  cmp -s "$TARGET" "$DECLARED" ||
+    die "The installed MCP policy has drifted from $DECLARED; run script/mcp policy diff."
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] ||
+    die "Unexpected drop-ins in $DROPIN_DIR: $OTHER_DROPINS. Each can widen the allowlist; review and remove them."
+  if have_local; then
+    prepare_dropin
+    [[ -f "$DROPIN" ]] || die "The local drop-in is not installed at $DROPIN; run script/mcp policy apply."
+    cmp -s "$DROPIN" "$DROPIN_SRC" ||
+      die "The installed drop-in $DROPIN has drifted from $LOCAL_FILE; run script/mcp policy diff."
+  elif [[ -f "$DROPIN" ]]; then
+    die "The drop-in $DROPIN is installed but no local file declares it; run script/mcp policy apply."
+  fi
+  success "The installed MCP policy matches the declared policy."
+}
+
+do_suspend() {
+  require_darwin
+  if is_suspended; then
+    die "The MCP policy is already suspended since $(suspended_since)."
+  fi
+  if [[ ! -f "$TARGET" && ! -f "$DROPIN" ]]; then
+    die "No MCP policy is installed; nothing to suspend."
+  fi
+  local stamp
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  printf 'These commands require sudo:\n'
+  printf 'sudo mkdir -p %q\n' "$SUSPENDED"
+  [[ ! -f "$TARGET" ]] || printf 'sudo mv %q %q\n' "$TARGET" "$SUSPENDED/managed-settings.json.$stamp"
+  [[ ! -f "$DROPIN" ]] || printf 'sudo mv %q %q\n' "$DROPIN" "$SUSPENDED/50-local.json.$stamp"
+  confirm "Suspend the MCP policy? Claude Code will load any MCP server until you run script/mcp policy resume." ||
+    die "Cancelled."
+  sudo mkdir -p "$SUSPENDED"
+  [[ ! -f "$TARGET" ]] || sudo mv "$TARGET" "$SUSPENDED/managed-settings.json.$stamp"
+  [[ ! -f "$DROPIN" ]] || sudo mv "$DROPIN" "$SUSPENDED/50-local.json.$stamp"
+  warn "The MCP policy is suspended. Run script/mcp policy resume to restore it."
+}
+
+do_resume() {
+  require_darwin
+  is_suspended || die "The MCP policy is not suspended."
+  # Reinstalls the declared state, not the moved copies: what was suspended may have
+  # been edited while it sat there, and the reviewed state is the one to return to.
+  install_policy "Resume the MCP policy from the declared state?"
+  success "Resumed the MCP policy. Restart any running agent for it to take effect."
+}
+
+# --- list, install, versions, repin -------------------------------------------------------
+
+# Every entry as TSV (name, source, kind, entry, registry, package, version, origin): the
+# catalogue first, then the local file. Sets ROWS; called directly, never inside $(...), so
+# a failed render stops the command.
+ROWS=""
+load_rows() {
+  ROWS="$(python3 "$HELPER" rows "$CATALOGUE")" || die "Could not read the catalogue: $CATALOGUE"
+  if have_local; then
+    validate_local
+    local local_rows
+    local_rows="$(python3 "$HELPER" rows "$LOCAL_FILE" --origin local)" ||
+      die "Could not read the local file: $LOCAL_FILE"
+    [[ -z "$local_rows" ]] || ROWS+=$'\n'"$local_rows"
+  fi
+}
+
+# Sets ROW_* from the row for NAME; dies when there is none.
+ROW_NAME="" ROW_SOURCE="" ROW_KIND="" ROW_ENTRY="" ROW_REGISTRY="" ROW_PACKAGE="" ROW_VERSION="" ROW_ORIGIN=""
+find_row() {
+  local want="$1" line found=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "${line%%$'\t'*}" == "$want" ]]; then
+      found="$line"
+      break
+    fi
+  done <<<"$ROWS"
+  [[ -n "$found" ]] || die "Unknown MCP server: $want"
+  IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$found"
+}
+
+# yes | differs | no, for the entry NAME of the catalogue or (origin local) the local file.
+# The comparison is done on argument lists in the helper, never on a space-joined string.
+registration_state() {
+  local name="$1" origin="$2" source="$CATALOGUE" state
+  [[ "$origin" != local ]] || source="$LOCAL_FILE"
+  state="$(python3 "$HELPER" registration "$CLAUDE_CONFIG" "$source" "$name")" ||
+    die "Could not compare the registration of $name."
+  printf '%s\n' "$state"
+}
+
+do_list() {
+  load_rows
+  printf 'NAME\tSOURCE\tORIGIN\tENTRY\tREGISTERED\n'
+  local line state
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    state="-"
+    if [[ "$ROW_SOURCE" == user ]]; then
+      state="$(registration_state "$ROW_NAME" "$ROW_ORIGIN")"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ROW_NAME" "$ROW_SOURCE" "$ROW_ORIGIN" "$ROW_ENTRY" "$state"
+  done <<<"$ROWS"
+}
+
+# The names a command was asked about: the arguments, or with --all every user-source entry
+# (restricted to catalogue entries with a pin when ONLY_PINNED is 1). Fills NAMES.
+NAMES=()
+select_names() {
+  local only_pinned="$1"
+  shift
+  NAMES=()
+  local all=0 arg line
+  for arg in "$@"; do
+    case "$arg" in
+      --all) all=1 ;;
+      -*) die "Unknown option: $arg" ;;
+      *) NAMES+=("$arg") ;;
+    esac
+  done
+  if ((all)); then
+    ((${#NAMES[@]} == 0)) || die "Give either names or --all, not both."
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+      [[ "$ROW_SOURCE" == user ]] || continue
+      if ((only_pinned)); then
+        [[ "$ROW_ORIGIN" == catalogue && "$ROW_REGISTRY" != - ]] || continue
+      fi
+      NAMES+=("$ROW_NAME")
+    done <<<"$ROWS"
+  fi
+  ((${#NAMES[@]} > 0)) || die "Name at least one MCP server, or use --all."
+}
+
+# Is the entry in the policy that is installed, by content? A catalogue entry is looked for in
+# the managed file, a local one in the drop-in.
+installed_policy_has() {
+  local name="$1" origin="$2" installed source
+  if [[ "$origin" == local ]]; then
+    installed="$DROPIN"
+    source="$LOCAL_FILE"
+  else
+    installed="$TARGET"
+    source="$CATALOGUE"
+  fi
+  [[ -f "$installed" ]] || return 1
+  python3 "$HELPER" in-policy "$installed" "$source" "$name"
+}
+
+do_install() {
+  require_darwin
+  load_rows
+  # Check every name before registering any, so a refusal leaves nothing half done.
+  select_names 0 "$@"
+  local name
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    case "$ROW_SOURCE" in
+      connector) die "$name is brought by claude.ai; there is nothing to install." ;;
+      plugin) die "$name is brought by its plugin; there is nothing to install." ;;
+      project) die "$name is brought by a project's .mcp.json; there is nothing to install." ;;
+    esac
+    installed_policy_has "$name" "$ROW_ORIGIN" ||
+      die "$name is not in the installed policy; run script/mcp policy apply first."
+  done
+  command_exists claude || die "The claude CLI is not installed; there is nothing to register with."
+
+  local state source arg
+  local -a command
+  WORK="$(mktemp -d)"
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    state="$(registration_state "$name" "$ROW_ORIGIN")"
+    if [[ "$state" == yes ]]; then
+      log "$name is already registered."
+      continue
+    fi
+    if [[ "$state" == differs ]]; then
+      log "$name is registered differently; replacing it."
+      claude mcp remove -s user "$name"
+    fi
+    if [[ "$ROW_KIND" == url ]]; then
+      claude mcp add --transport http -s user "$name" "$ROW_ENTRY"
+    else
+      # One argument per NUL-terminated record, so an argument with a space stays one
+      # argument. Read from a file, not a process substitution, so a failure is seen.
+      source="$CATALOGUE"
+      [[ "$ROW_ORIGIN" != local ]] || source="$LOCAL_FILE"
+      python3 "$HELPER" command-args "$source" "$name" >"$WORK/args" ||
+        die "Could not read the command of $name."
+      command=()
+      while IFS= read -r -d '' arg; do
+        command+=("$arg")
+      done <"$WORK/args"
+      claude mcp add -s user "$name" -- "${command[@]}"
+    fi
+    success "Registered $name."
+  done
+}
+
+# The latest release of a package, on stdout; non-zero when the registry cannot be reached
+# or does not answer with a version.
+latest_release() {
+  local registry="$1" package="$2" url body
+  case "$registry" in
+    npm) url="https://registry.npmjs.org/$package" ;;
+    pypi) url="https://pypi.org/pypi/$package/json" ;;
+    *) return 1 ;;
+  esac
+  body="$(curl -fsS --max-time 15 "$url" 2>/dev/null)" || return 1
+  python3 "$HELPER" latest-version "$registry" <<<"$body" 2>/dev/null
+}
+
+do_versions() {
+  load_rows
+  local line suffix latest
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
+    suffix=""
+    [[ "$ROW_SOURCE" != plugin ]] || suffix=" (pin follows the plugin)"
+    if [[ "$ROW_KIND" == url ]]; then
+      printf 'no pin   %s (url)%s\n' "$ROW_NAME" "$suffix"
+    elif [[ "$ROW_REGISTRY" == - ]]; then
+      printf 'no pin   %s (command)%s\n' "$ROW_NAME" "$suffix"
+    elif ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      printf 'unknown  %s %s (registry unreachable)%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    elif [[ "$latest" == "$ROW_VERSION" ]]; then
+      printf 'current  %s %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$suffix"
+    else
+      printf 'behind   %s %s -> %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$latest" "$suffix"
+    fi
+  done <<<"$ROWS"
+}
+
+# Put the catalogue and its render back from the backup in WORK. Each step is checked;
+# non-zero when either file could not be restored.
+REPIN_ACTIVE=0
+repin_restore() {
+  local ok=1
+  rm -f "$DECLARED.new" || ok=0
+  if ! { cp -p "$WORK/catalogue.json" "$CATALOGUE.restore" && mv "$CATALOGUE.restore" "$CATALOGUE"; }; then
+    ok=0
+  fi
+  if ! { cp -p "$WORK/managed-settings.json" "$DECLARED.restore" && mv "$DECLARED.restore" "$DECLARED"; }; then
+    ok=0
+  fi
+  ((ok))
+}
+
+# Restore, then fail. When a restore fails the backup is kept, not cleaned up, and named.
+repin_rollback() {
+  local message="$1" backup
+  REPIN_ACTIVE=0
+  if repin_restore; then
+    die "$message Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
+  fi
+  backup="$WORK"
+  WORK=""
+  die "$message mcp/catalogue.json and mcp/managed-settings.json could not be restored; the originals are in $backup (copy both back into mcp/ by hand)."
+}
+
+# Ctrl-C or TERM while the files are being rewritten restores them before the EXIT trap
+# removes the backup.
+on_interrupt() {
+  trap - INT TERM
+  if ((REPIN_ACTIVE)); then
+    REPIN_ACTIVE=0
+    if repin_restore; then
+      warn "Interrupted. Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
+    else
+      warn "Interrupted. mcp/catalogue.json and mcp/managed-settings.json could not be restored; the originals are in $WORK (copy both back into mcp/ by hand)."
+      WORK=""
+    fi
+  fi
+  exit 130
+}
+trap on_interrupt INT TERM
+
+do_repin() {
+  local dry=0 arg
+  local -a args=()
+  for arg in "$@"; do
+    if [[ "$arg" == --dry-run ]]; then
+      dry=1
+    else
+      args+=("$arg")
+    fi
+  done
+  load_rows
+  select_names 1 ${args[@]+"${args[@]}"}
+  local all=0
+  for arg in ${args[@]+"${args[@]}"}; do
+    [[ "$arg" != --all ]] || all=1
+  done
+
+  # Decide everything before editing anything.
+  local name latest
+  local -a changed=() lines=() targets=()
+  for name in "${NAMES[@]}"; do
+    find_row "$name"
+    [[ "$ROW_ORIGIN" != local ]] || die "$name is machine-local; edit $LOCAL_FILE"
+    [[ "$ROW_SOURCE" != plugin ]] || die "$name's pin follows its plugin"
+    [[ "$ROW_REGISTRY" != - ]] || die "$name has no version to pin"
+    if ! latest="$(latest_release "$ROW_REGISTRY" "$ROW_PACKAGE")"; then
+      if ((all)); then
+        warn "$name: registry unreachable; left as it is."
+        continue
+      fi
+      die "$name: the $ROW_REGISTRY registry could not be reached; nothing was changed."
+    fi
+    if [[ "$latest" == "$ROW_VERSION" ]]; then
+      log "$name is already at $ROW_VERSION."
+      continue
+    fi
+    changed+=("$name")
+    lines+=("  $name $ROW_VERSION -> $latest")
+    targets+=("$latest")
+  done
+
+  if ((${#changed[@]} == 0)); then
+    log "Nothing to repin."
+    return 0
+  fi
+  if ((dry)); then
+    printf 'Would repin:\n'
+    printf '%s\n' "${lines[@]}"
+    log "Dry run: nothing was changed."
+    return 0
+  fi
+
+  # Back both files up first; any failure from here puts them back byte for byte.
+  WORK="$(mktemp -d)"
+  cp -p "$CATALOGUE" "$WORK/catalogue.json"
+  cp -p "$DECLARED" "$WORK/managed-settings.json"
+  REPIN_ACTIVE=1
+  local index
+  for index in "${!changed[@]}"; do
+    name="${changed[$index]}"
+    python3 "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" ||
+      repin_rollback "Could not repin $name."
+  done
+  # Rendered inside the repository directory so the final mv is an atomic rename.
+  python3 "$HELPER" render-policy "$CATALOGUE" >"$DECLARED.new" ||
+    repin_rollback "Could not render the policy from $CATALOGUE."
+  mv "$DECLARED.new" "$DECLARED" || repin_rollback "Could not replace $DECLARED."
+  bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
+    repin_rollback "The repinned catalogue failed tests/mcp-policy.sh."
+  REPIN_ACTIVE=0
+
+  printf 'Make the same change in setup-dev-win (mcp\\catalogue.json) and setup-dev-linux-wsl (mcp/catalogue.json):\n'
+  printf '%s\n' "${lines[@]}"
+  # Joined with printf, not "${changed[*]}": IFS starts with a newline in this script.
+  printf 'Next: commit, then script/mcp policy apply && script/mcp install'
+  printf ' %s' "${changed[@]}"
+  printf '\n'
+}
+
+policy_main() {
+  local sub="${1:-}"
+  case "$sub" in
+    apply) do_apply ;;
+    dry-run) do_dry_run ;;
+    diff) do_diff ;;
+    verify) do_verify ;;
+    suspend) do_suspend ;;
+    resume) do_resume ;;
+    --help | -h)
+      policy_usage
+      ;;
+    *)
+      policy_usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    policy)
+      shift
+      policy_main "$@"
+      ;;
+    list)
+      shift
+      do_list "$@"
+      ;;
+    install)
+      shift
+      do_install "$@"
+      ;;
+    versions)
+      shift
+      do_versions "$@"
+      ;;
+    repin)
+      shift
+      do_repin "$@"
+      ;;
+    --help | -h)
+      usage
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

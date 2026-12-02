@@ -531,10 +531,19 @@ remains cannot be settled from documentation alone.
 - [ ] Confirm whether Codex and opencode expose any allowlist or policy
       mechanism for MCP servers. Neither could be verified from their published
       documentation, so both are currently reviewed by hand rather than
-      enforced. If a mechanism exists, extend `script/mcp-policy` to it.
-- [ ] Install and prove the policy on the Mac: `./script/mcp-policy apply`, then
-      `claude mcp add --transport http test https://example.com/mcp` must be
-      refused by enterprise policy.
+      enforced. If a mechanism exists, extend `script/mcp` to it.
+- [ ] Accept the mcp command on the Mac (ADR-060): a new session's `/mcp` lists every
+      allowed server and connector and Canva stays blocked; a server in
+      `mcp-local.json` loads, and stops loading once the file is removed and
+      `./script/mcp policy apply` is re-run; `suspend` makes `./script/mcp policy verify`
+      fail naming the suspension and `claude mcp list` shows the connector URLs, then
+      `resume` passes again; `claude mcp add --transport http probe https://example.com/mcp`
+      is still refused. Repeat on the M5 Max.
+- [ ] Settle the context7 query string: after the check above, see which of the two context7
+      URLs Claude Code matches and delete the unused entry from `mcp/catalogue.json`, its
+      render and the other two repositories.
+- [ ] Set `GITHUB_PERSONAL_ACCESS_TOKEN` where Claude Code starts, so the GitHub plugin
+      connects.
 - [ ] Run the first server under ToolHive and confirm it holds no host
       credentials.
 

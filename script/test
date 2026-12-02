@@ -18,6 +18,7 @@ TESTS=(
   profiles
   chezmoi-templates
   mcp-policy
+  mcp
   yaml
   placement-policy
   vscode-extensions
