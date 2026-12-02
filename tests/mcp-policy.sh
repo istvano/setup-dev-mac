@@ -307,6 +307,28 @@ if python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE" >/dev/
   exit 1
 fi
 
+# A malformed name or an unreadable catalogue is a clean refusal, never a traceback.
+expect_refused name '[{ "name": ["a"], "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }]'
+expect_refused name '[{ "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }, { "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }]'
+printf '%s\n' '[{ "name": ["a"], "command": ["uvx", "tool@1.0"] }]' >"$fixture"
+if err="$(python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE" 2>&1 >/dev/null)"; then
+  echo 'A local entry with a list name was accepted.' >&2
+  exit 1
+fi
+if grep -q Traceback <<<"$err"; then
+  echo "validate crashed on a list name: $err" >&2
+  exit 1
+fi
+printf '%s\n' '[{ "name": "mine", "command": ["uvx", "tool@1.0"] }]' >"$fixture"
+if err="$(python3 "$CAT_PY" validate "$fixture" --local --catalogue "$ROOT/mcp/does-not-exist.json" 2>&1 >/dev/null)"; then
+  echo 'validate --local accepted a missing catalogue.' >&2
+  exit 1
+fi
+if grep -q Traceback <<<"$err" || ! grep -qF 'catalogue validation failed' <<<"$err"; then
+  echo "validate --local on a missing catalogue did not fail cleanly: $err" >&2
+  exit 1
+fi
+
 # render-dropin, and set-version touching only the version (a scoped package keeps its scope).
 printf '%s\n' '[{ "name": "mine", "command": ["uvx", "tool@1.0"] }]' >"$fixture"
 [[ "$(python3 "$CAT_PY" render-dropin "$fixture")" == $'{\n  "allowedMcpServers": [\n    { "serverCommand": ["uvx", "tool@1.0"] }\n  ]\n}' ]] || {

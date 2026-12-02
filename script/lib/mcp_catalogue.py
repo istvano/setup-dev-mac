@@ -145,7 +145,10 @@ def validate(path, local=False, catalogue=None):
         return [("file", "top level must be a list")]
     reserved = set()
     if local and catalogue:
-        reserved = {e.get("name") for e in load(catalogue) if isinstance(e, dict)}
+        try:
+            reserved = {e.get("name") for e in load(catalogue) if isinstance(e, dict)}
+        except (OSError, ValueError, TypeError) as error:
+            return [("catalogue", f"cannot be read as a catalogue: {error}")]
     found = []
     seen = set()
     for index, entry in enumerate(data):
@@ -153,6 +156,8 @@ def validate(path, local=False, catalogue=None):
         for problem in entry_problems(entry, local):
             found.append((label, problem))
         name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            continue
         if name in seen:
             found.append((label, f"duplicate name {name!r}"))
         seen.add(name)
