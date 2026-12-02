@@ -9,7 +9,10 @@ Standard library only: a clean macOS has a python3 shim and nothing else.
 
     mcp_catalogue.py validate FILE [--local --catalogue CAT]
     mcp_catalogue.py render-policy FILE
-    mcp_catalogue.py render-dropin FILE
+    mcp_catalogue.py render-dropin FILE [--local --catalogue CAT --out OUT]
+                                                       (--local: owner, mode and rules checked
+                                                        from one read; prints the sha256 of OUT)
+    mcp_catalogue.py check-dropin FILE --sha256 HEX    (a staged drop-in, before its rename)
     mcp_catalogue.py canonical FILE
     mcp_catalogue.py rows FILE [--origin catalogue|local]
     mcp_catalogue.py set-version FILE NAME VERSION
@@ -20,11 +23,14 @@ Standard library only: a clean macOS has a python3 shim and nothing else.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
+import stat
 import tempfile
+from urllib.parse import urlsplit
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SOURCES = ("user", "plugin", "connector", "project")
@@ -47,14 +53,43 @@ def spec_is_pinned(arg):
     return "@" in body
 
 
+# Resolver flags whose value names a package: npm exec --package/-p, uvx --from. Each one is a
+# package spec too, so it must be pinned, or `npx --package=evil safe@1.0` runs evil unpinned.
+VALUE_FLAGS = ("--package", "-p", "--from")
+
+
+def resolver_scan(command):
+    """(index of the package spec or None, problems with value-taking flags before it)."""
+    problems = []
+    if not command or command[0].rsplit("/", 1)[-1] not in RESOLVERS:
+        return None, problems
+    program = command[0].rsplit("/", 1)[-1]
+    index = 1
+    while index < len(command):
+        arg = command[index]
+        flag, equals, value = arg.partition("=")
+        if flag in VALUE_FLAGS:
+            if not equals:
+                if index + 1 >= len(command):
+                    problems.append(f"{program} {flag} names no value")
+                    return None, problems
+                index += 1
+                value = command[index]
+            if not spec_is_pinned(value):
+                problems.append(
+                    f"{program} {flag} {value!r} is unpinned; require an explicit version (ADR-006)"
+                )
+        elif not arg.startswith("-"):
+            # The first non-flag argument is the package spec; everything after it belongs to
+            # the server being run, not to the resolver.
+            return index, problems
+        index += 1
+    return None, problems
+
+
 def package_spec_index(command):
     """Index of the package spec in a resolver command, or None."""
-    if not command or command[0].rsplit("/", 1)[-1] not in RESOLVERS:
-        return None
-    for index, arg in enumerate(command[1:], 1):
-        if not arg.startswith("-"):
-            return index
-    return None
+    return resolver_scan(command)[0]
 
 
 def split_spec(spec):
@@ -64,36 +99,49 @@ def split_spec(spec):
 
 
 def url_problems(value, local):
-    problems = []
+    """Problems with one URL, as plain strings. Shared with the policy check in tests/mcp-policy.sh."""
     if not isinstance(value, str) or not value:
         return ["url must be a non-empty string"]
     if CONTROL.search(value) or re.search(r"\s", value):
         return ["url must not contain whitespace or control characters"]
-    match = re.match(r"^(https?|\*)://([^/]+)", value)
-    if not match:
-        return ["url must start with a scheme and host"]
-    scheme, authority = match.group(1), match.group(2)
-    if authority.startswith("["):
-        close = authority.find("]")
-        host, rest = authority[: close + 1], authority[close + 1 :]
-        port = rest[1:] if rest.startswith(":") else ""
-    elif ":" in authority:
-        host, _, port = authority.partition(":")
+    problems = []
+    # Literally, not after urlsplit's lowercasing: the allowlist compares the string as written.
+    scheme = value.split("://", 1)[0] if "://" in value else ""
+    if scheme not in ("http", "https"):
+        problems.append(f"url scheme must be http or https (got {scheme!r})")
+    # A wildcard anywhere widens the entry past the one endpoint that was reviewed:
+    # https://127.0.0.1:443* also matches https://127.0.0.1:443@attacker.example/, and
+    # https://*.example.com/* every subdomain. ToolHive's loopback ports are fixed
+    # (thv run --proxy-port <port>), so no entry needs one.
+    if "*" in value:
+        problems.append(
+            "wildcard in a url allows endpoints that were never reviewed; pin the exact URL"
+            " (for a ToolHive server, thv run --proxy-port <port>)"
+        )
+    try:
+        netloc = urlsplit(value).netloc
+    except ValueError as error:
+        return problems + [f"url cannot be parsed: {error}"]
+    if "@" in netloc:
+        # Everything before '@' is userinfo, so the real host is whatever follows it.
+        problems.append("url must not carry userinfo ('@' before the host)")
+        return problems
+    if netloc.startswith("["):
+        close = netloc.find("]")
+        host, rest = netloc[: close + 1], netloc[close + 1 :]
+        if close < 0 or (rest and not rest.startswith(":")):
+            return problems + ["url host is not a valid bracketed address"]
+        port = rest[1:]
     else:
-        host, port = authority, ""
+        host, _, port = netloc.partition(":")
+    if not host:
+        problems.append("url must name a host")
+    if port and not re.fullmatch(r"[0-9]{1,5}", port):
+        problems.append(f"url port must be empty or digits (got {port!r})")
     loopback = host.lower() in LOOPBACK
     if scheme == "http" and not loopback:
         problems.append("plaintext http is only acceptable on loopback")
-    if loopback and port == "*":
-        problems.append(
-            "wildcard loopback port allows any local listener; pin an explicit port"
-        )
-    elif not loopback and "*" in value:
-        problems.append(
-            "wildcard in a non-loopback url allows endpoints that were never reviewed; "
-            "pin the exact URL"
-        )
-    if local and loopback and scheme == "http" and not port.isdigit():
+    if local and loopback and scheme == "http" and not port:
         problems.append("a loopback http url needs an explicit numeric port")
     return problems
 
@@ -105,7 +153,9 @@ def command_problems(value):
     # to the shell. A space is fine: machine-local paths need them and arguments are passed whole.
     if any(CONTROL.search(a) for a in value):
         return ["command arguments must not contain control characters (tab, newline, ...)"]
-    index = package_spec_index(value)
+    index, problems = resolver_scan(value)
+    if problems:
+        return problems
     program = value[0].rsplit("/", 1)[-1]
     if program in RESOLVERS:
         if index is None:
@@ -153,19 +203,49 @@ def load(path):
         return json.load(handle)
 
 
-def validate(path, local=False, catalogue=None):
+def read_local(path):
+    """Read the local file ONCE: (data, problems).
+
+    The file is rendered into a drop-in that root installs, so it must belong to the operator
+    alone. Owner and mode are taken from the open descriptor, so they describe the bytes read.
+    """
     try:
-        data = load(path)
-    except (OSError, ValueError) as error:
-        return [("file", f"cannot be read as JSON: {error}")]
+        handle = open(path, "rb")
+    except OSError as error:
+        return None, [("file", f"cannot be read: {error}")]
+    with handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None, [("file", "must be a regular file")]
+        problems = []
+        if info.st_uid != os.getuid():
+            problems.append(
+                ("file", f"must be owned by you (uid {os.getuid()}); it is owned by uid {info.st_uid}")
+            )
+        if info.st_mode & 0o022:
+            problems.append(
+                ("file", f"is writable by group or others (mode {info.st_mode & 0o777:o}); run chmod go-w")
+            )
+        if problems:
+            return None, problems
+        raw = handle.read()
+    try:
+        return json.loads(raw.decode("utf-8")), []
+    except (UnicodeDecodeError, ValueError) as error:
+        return None, [("file", f"cannot be read as JSON: {error}")]
+
+
+def reserved_names(catalogue):
+    """The catalogue's names, or raise ValueError."""
+    try:
+        return {e.get("name") for e in load(catalogue) if isinstance(e, dict)}
+    except (OSError, ValueError, TypeError) as error:
+        raise ValueError(f"cannot be read as a catalogue: {error}") from error
+
+
+def validate_data(data, local=False, reserved=frozenset()):
     if not isinstance(data, list):
         return [("file", "top level must be a list")]
-    reserved = set()
-    if local and catalogue:
-        try:
-            reserved = {e.get("name") for e in load(catalogue) if isinstance(e, dict)}
-        except (OSError, ValueError, TypeError) as error:
-            return [("catalogue", f"cannot be read as a catalogue: {error}")]
     found = []
     seen = set()
     for index, entry in enumerate(data):
@@ -181,6 +261,83 @@ def validate(path, local=False, catalogue=None):
         if name in reserved:
             found.append((label, f"name {name!r} is already in the catalogue"))
     return found
+
+
+def validate(path, local=False, catalogue=None):
+    if local:
+        data, problems = read_local(path)
+        if problems:
+            return problems
+    else:
+        try:
+            data = load(path)
+        except (OSError, ValueError) as error:
+            return [("file", f"cannot be read as JSON: {error}")]
+    reserved = set()
+    if local and catalogue:
+        try:
+            reserved = reserved_names(catalogue)
+        except ValueError as error:
+            return [("catalogue", str(error))]
+    return validate_data(data, local, reserved)
+
+
+def local_dropin(path, catalogue, out):
+    """Validate the local file and render its drop-in to OUT, from one read of the file.
+
+    Returns (sha256 of the bytes written, problems).
+    """
+    data, problems = read_local(path)
+    if problems:
+        return None, problems
+    try:
+        reserved = reserved_names(catalogue)
+    except ValueError as error:
+        return None, [("catalogue", str(error))]
+    problems = validate_data(data, True, reserved)
+    if problems:
+        return None, problems
+    text = render_dropin(data).encode("ascii")
+    with open(out, "wb") as handle:
+        handle.write(text)
+    return hashlib.sha256(text).hexdigest(), []
+
+
+def dropin_problems(path, sha256):
+    """Problems with a staged, root-owned drop-in: it must be byte for byte what was shown, and
+    exactly {"allowedMcpServers": [...]} with one-key entries that pass the catalogue's rules."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as error:
+        return [f"cannot be read: {error}"]
+    problems = []
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        problems.append("is not what was shown before the confirmation (sha256 differs)")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        return problems + [f"cannot be read as JSON: {error}"]
+    if not isinstance(data, dict) or set(data) != {"allowedMcpServers"}:
+        got = sorted(data) if isinstance(data, dict) else type(data).__name__
+        return problems + [f"keys must be exactly allowedMcpServers (got {got})"]
+    allowed = data["allowedMcpServers"]
+    if not isinstance(allowed, list):
+        return problems + ["allowedMcpServers must be a list"]
+    for index, entry in enumerate(allowed):
+        where = f"allowedMcpServers[{index}]"
+        if not isinstance(entry, dict) or len(entry) != 1:
+            problems.append(f"{where}: each entry must be an object with exactly one key")
+            continue
+        key, value = next(iter(entry.items()))
+        if key == "serverUrl":
+            found = url_problems(value, local=True)
+        elif key == "serverCommand":
+            found = command_problems(value)
+        else:
+            found = [f"unknown key {key!r}"]
+        problems += [f"{where}: {problem}" for problem in found]
+    return problems
 
 
 def line(entry):
@@ -327,8 +484,16 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--local", action="store_true")
     p.add_argument("--catalogue")
-    for name in ("render-policy", "render-dropin", "canonical"):
+    for name in ("render-policy", "canonical"):
         sub.add_parser(name).add_argument("file")
+    p = sub.add_parser("render-dropin")
+    p.add_argument("file")
+    p.add_argument("--local", action="store_true")
+    p.add_argument("--catalogue")
+    p.add_argument("--out")
+    p = sub.add_parser("check-dropin")
+    p.add_argument("file")
+    p.add_argument("--sha256", required=True)
     p = sub.add_parser("rows")
     p.add_argument("file")
     p.add_argument("--origin", choices=("catalogue", "local"), default="catalogue")
@@ -360,6 +525,25 @@ def main(argv=None):
         if not isinstance(latest, str) or not VERSION_RE.fullmatch(latest):
             return fail(f"the registry answered {latest!r}, which is not a concrete version")
         print(latest)
+        return 0
+    if args.cmd == "render-dropin" and args.local:
+        if not args.catalogue or not args.out:
+            return fail("render-dropin --local needs --catalogue and --out")
+        digest, problems = local_dropin(args.file, args.catalogue, args.out)
+        if problems:
+            print(f"{args.file}: catalogue validation failed", file=sys.stderr)
+            for label, problem in problems:
+                print(f"  - {label}: {problem}", file=sys.stderr)
+            return 1
+        print(digest)
+        return 0
+    if args.cmd == "check-dropin":
+        problems = dropin_problems(args.file, args.sha256)
+        if problems:
+            print(f"{args.file}: the staged drop-in failed its check", file=sys.stderr)
+            for problem in problems:
+                print(f"  - {problem}", file=sys.stderr)
+            return 1
         return 0
     if args.cmd == "validate":
         if args.local and not args.catalogue:

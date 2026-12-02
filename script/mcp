@@ -94,17 +94,55 @@ validate_local() {
     die "The local MCP file failed validation: $LOCAL_FILE"
 }
 
-# Render the drop-in once, in this shell, into a private work directory, and set
-# DROPIN_SRC to it. Called directly, never inside $(...): a subshell would lose WORK, so
-# the trap could not remove the file, and would not stop on a failed render.
+# Validate the local file and render the drop-in from ONE read of it, in this shell, into a
+# private work directory; set DROPIN_SRC to the render and DROPIN_SHA to its sha256. The
+# staged root-owned copy must hash to DROPIN_SHA, so what is installed is what was shown even
+# though DROPIN_SRC stays writable by the operator while the prompt is open. Called directly,
+# never inside $(...): a subshell would lose WORK, so the trap could not remove the file.
 DROPIN_SRC=""
+DROPIN_SHA=""
 prepare_dropin() {
   have_local || return 0
   WORK="$(mktemp -d)"
   DROPIN_SRC="$WORK/50-local.json"
-  python3 "$HELPER" render-dropin "$LOCAL_FILE" >"$DROPIN_SRC" ||
-    die "Could not render the local drop-in from $LOCAL_FILE."
-  [[ -s "$DROPIN_SRC" ]] || die "The rendered local drop-in is empty."
+  DROPIN_SHA="$(python3 "$HELPER" render-dropin "$LOCAL_FILE" --local --catalogue "$CATALOGUE" --out "$DROPIN_SRC")" ||
+    die "The local MCP file failed validation: $LOCAL_FILE"
+  [[ "$DROPIN_SHA" =~ ^[0-9a-f]{64}$ && -s "$DROPIN_SRC" ]] || die "The rendered local drop-in is empty."
+}
+
+# Any drop-in other than ours, named; dotfiles too. Claude Code merges every *.json there, so
+# one can widen the allowlist or turn allowManagedMcpServersOnly off.
+OTHER_DROPINS=""
+find_other_dropins() {
+  OTHER_DROPINS=""
+  local file
+  for file in "$DROPIN_DIR"/*.json "$DROPIN_DIR"/.*.json; do
+    [[ -e "$file" && "$file" != "$DROPIN" ]] || continue
+    OTHER_DROPINS+="${OTHER_DROPINS:+ }${file##*/}"
+  done
+}
+
+# Before any confirmation: the entries the drop-in allows, and how they differ from what is
+# installed now (on resume, from the copy that was suspended).
+show_dropin() {
+  have_local || return 0
+  local base="" file
+  if is_suspended; then
+    for file in "$SUSPENDED"/50-local.json.*; do
+      [[ ! -f "$file" ]] || base="$file"
+    done
+  fi
+  [[ -n "$base" || ! -f "$DROPIN" ]] || base="$DROPIN"
+  printf 'The machine-local drop-in widens the MCP allowlist on this machine. From %s it allows:\n' "$LOCAL_FILE"
+  cat "$DROPIN_SRC"
+  if [[ -z "$base" ]]; then
+    printf 'No drop-in is installed now, so every entry above is new.\n'
+  elif cmp -s "$base" "$DROPIN_SRC"; then
+    printf 'Unchanged from %s.\n' "$base"
+  else
+    printf 'Changes from %s (- installed, + to install):\n' "$base"
+    diff -u "$base" "$DROPIN_SRC" || true
+  fi
 }
 
 is_suspended() {
@@ -126,13 +164,17 @@ suspended_since() {
   printf 'an unknown time\n'
 }
 
-# The commands apply would run, one per line, quoted for display.
+# The commands apply would run, one per line, quoted for display. The drop-in is staged
+# first and checked before anything is installed.
 plan_commands() {
   printf 'sudo mkdir -p %q\n' "$POLICY_DIR"
-  printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DECLARED" "$TARGET"
   if have_local; then
     printf 'sudo mkdir -p %q\n' "$DROPIN_DIR"
-    printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DROPIN_SRC" "$DROPIN"
+    printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DROPIN_SRC" "$DROPIN.new"
+  fi
+  printf 'sudo install -m 644 -o root -g wheel %q %q\n' "$DECLARED" "$TARGET"
+  if have_local; then
+    printf 'sudo mv %q %q\n' "$DROPIN.new" "$DROPIN"
   elif [[ -f "$DROPIN" ]]; then
     printf 'sudo rm %q\n' "$DROPIN"
   fi
@@ -159,9 +201,9 @@ install_policy() {
   local prompt="$1"
   require_darwin
   validate_declared
-  validate_local
   prepare_dropin
 
+  show_dropin
   printf 'These commands require sudo:\n'
   plan_commands
   confirm "$prompt" || die "Cancelled."
@@ -171,16 +213,27 @@ install_policy() {
   snapshot_file "$DROPIN" 50-local
 
   sudo mkdir -p "$POLICY_DIR"
-  sudo install -m 644 -o root -g wheel "$DECLARED" "$TARGET"
   if have_local; then
     sudo mkdir -p "$DROPIN_DIR"
-    sudo install -m 644 -o root -g wheel "$DROPIN_SRC" "$DROPIN"
+    sudo install -m 644 -o root -g wheel "$DROPIN_SRC" "$DROPIN.new"
+    # Re-read the root-owned bytes: they must be what was shown, and a plain allowlist.
+    if ! python3 "$HELPER" check-dropin "$DROPIN.new" --sha256 "$DROPIN_SHA"; then
+      sudo rm -f "$DROPIN.new" || warn "Could not remove $DROPIN.new; remove it by hand."
+      die "The staged drop-in $DROPIN.new failed its check and was removed; nothing was installed."
+    fi
+  fi
+  sudo install -m 644 -o root -g wheel "$DECLARED" "$TARGET"
+  if have_local; then
+    sudo mv "$DROPIN.new" "$DROPIN"
   elif [[ -f "$DROPIN" ]]; then
     sudo rm "$DROPIN"
   fi
   if is_suspended; then
     sudo rm -r "$SUSPENDED"
   fi
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] ||
+    warn "Other drop-ins in $DROPIN_DIR also widen the policy: $OTHER_DROPINS. policy verify fails until they are removed."
 }
 
 do_apply() {
@@ -191,8 +244,8 @@ do_apply() {
 
 do_dry_run() {
   validate_declared
-  validate_local
   prepare_dropin
+  show_dropin
   plan_commands
 }
 
@@ -211,9 +264,10 @@ do_diff() {
     log "The installed policy differs from the declared policy (- installed, + declared)."
   fi
   if have_local; then
+    prepare_dropin
     if [[ ! -f "$DROPIN" ]]; then
       log "The local drop-in $DROPIN is not installed."
-    elif diff -u "$DROPIN" <(python3 "$HELPER" render-dropin "$LOCAL_FILE"); then
+    elif diff -u "$DROPIN" "$DROPIN_SRC"; then
       success "Installed drop-in matches the local file."
     else
       log "The installed drop-in differs from the local file (- installed, + declared)."
@@ -221,6 +275,8 @@ do_diff() {
   elif [[ -f "$DROPIN" ]]; then
     log "The drop-in $DROPIN is installed but no local file declares it."
   fi
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] || warn "Other drop-ins in $DROPIN_DIR also widen the policy: $OTHER_DROPINS"
 }
 
 do_verify() {
@@ -231,10 +287,13 @@ do_verify() {
   [[ -f "$TARGET" ]] || die "No MCP policy is installed at $TARGET."
   cmp -s "$TARGET" "$DECLARED" ||
     die "The installed MCP policy has drifted from $DECLARED; run script/mcp policy diff."
+  find_other_dropins
+  [[ -z "$OTHER_DROPINS" ]] ||
+    die "Unexpected drop-ins in $DROPIN_DIR: $OTHER_DROPINS. Each can widen the allowlist; review and remove them."
   if have_local; then
-    validate_local
+    prepare_dropin
     [[ -f "$DROPIN" ]] || die "The local drop-in is not installed at $DROPIN; run script/mcp policy apply."
-    cmp -s "$DROPIN" <(python3 "$HELPER" render-dropin "$LOCAL_FILE") ||
+    cmp -s "$DROPIN" "$DROPIN_SRC" ||
       die "The installed drop-in $DROPIN has drifted from $LOCAL_FILE; run script/mcp policy diff."
   elif [[ -f "$DROPIN" ]]; then
     die "The drop-in $DROPIN is installed but no local file declares it; run script/mcp policy apply."
@@ -461,14 +520,49 @@ do_versions() {
   done <<<"$ROWS"
 }
 
-# Restore the catalogue and its render from the backup in WORK, then fail.
-repin_rollback() {
-  local message="$1"
-  rm -f "$DECLARED.new"
-  cp -p "$WORK/catalogue.json" "$CATALOGUE.restore" && mv "$CATALOGUE.restore" "$CATALOGUE"
-  cp -p "$WORK/managed-settings.json" "$DECLARED.restore" && mv "$DECLARED.restore" "$DECLARED"
-  die "$message Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
+# Put the catalogue and its render back from the backup in WORK. Each step is checked;
+# non-zero when either file could not be restored.
+REPIN_ACTIVE=0
+repin_restore() {
+  local ok=1
+  rm -f "$DECLARED.new" || ok=0
+  if ! { cp -p "$WORK/catalogue.json" "$CATALOGUE.restore" && mv "$CATALOGUE.restore" "$CATALOGUE"; }; then
+    ok=0
+  fi
+  if ! { cp -p "$WORK/managed-settings.json" "$DECLARED.restore" && mv "$DECLARED.restore" "$DECLARED"; }; then
+    ok=0
+  fi
+  ((ok))
 }
+
+# Restore, then fail. When a restore fails the backup is kept, not cleaned up, and named.
+repin_rollback() {
+  local message="$1" backup
+  REPIN_ACTIVE=0
+  if repin_restore; then
+    die "$message Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
+  fi
+  backup="$WORK"
+  WORK=""
+  die "$message mcp/catalogue.json and mcp/managed-settings.json could not be restored; the originals are in $backup (copy both back into mcp/ by hand)."
+}
+
+# Ctrl-C or TERM while the files are being rewritten restores them before the EXIT trap
+# removes the backup.
+on_interrupt() {
+  trap - INT TERM
+  if ((REPIN_ACTIVE)); then
+    REPIN_ACTIVE=0
+    if repin_restore; then
+      warn "Interrupted. Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
+    else
+      warn "Interrupted. mcp/catalogue.json and mcp/managed-settings.json could not be restored; the originals are in $WORK (copy both back into mcp/ by hand)."
+      WORK=""
+    fi
+  fi
+  exit 130
+}
+trap on_interrupt INT TERM
 
 do_repin() {
   local dry=0 arg
@@ -526,6 +620,7 @@ do_repin() {
   WORK="$(mktemp -d)"
   cp -p "$CATALOGUE" "$WORK/catalogue.json"
   cp -p "$DECLARED" "$WORK/managed-settings.json"
+  REPIN_ACTIVE=1
   local index
   for index in "${!changed[@]}"; do
     name="${changed[$index]}"
@@ -538,10 +633,14 @@ do_repin() {
   mv "$DECLARED.new" "$DECLARED" || repin_rollback "Could not replace $DECLARED."
   bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
     repin_rollback "The repinned catalogue failed tests/mcp-policy.sh."
+  REPIN_ACTIVE=0
 
   printf 'Make the same change in setup-dev-win (mcp\\catalogue.json) and setup-dev-linux-wsl (mcp/catalogue.json):\n'
   printf '%s\n' "${lines[@]}"
-  printf 'Next: commit, then script/mcp policy apply && script/mcp install %s\n' "${changed[*]}"
+  # Joined with printf, not "${changed[*]}": IFS starts with a newline in this script.
+  printf 'Next: commit, then script/mcp policy apply && script/mcp install'
+  printf ' %s' "${changed[@]}"
+  printf '\n'
 }
 
 policy_main() {

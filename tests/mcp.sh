@@ -24,7 +24,13 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-exec "${args[@]}"
+"${args[@]}" || exit $?
+# TAMPER_DROPIN stands in for a process that rewrites the staged drop-in between the copy
+# and the rename, which the real root-owned copy makes impossible and the check must catch.
+last="${args[${#args[@]}-1]}"
+if [[ -n "${TAMPER_DROPIN:-}" && "${args[0]}" == install && "$last" == *50-local.json.new ]]; then
+  printf '%s\n' "$TAMPER_DROPIN" >"$last"
+fi
 SH
 chmod +x "$TMP/bin/sudo"
 
@@ -81,7 +87,9 @@ cmp -s "$MANAGED" "$ROOT/mcp/managed-settings.json" || fail 'managed file differ
 
 # apply with a local file installs the drop-in; deleting the file is drift; apply removes it.
 write_local "$GOOD"
-"$MCP" policy dry-run | grep -q '50-local.json' || fail 'dry-run does not mention the drop-in'
+# Captured first: grep -q stops reading at the first match, and the writer's SIGPIPE would fail the pipe.
+dry_out="$("$MCP" policy dry-run)"
+[[ "$dry_out" == *'50-local.json'* ]] || fail 'dry-run does not mention the drop-in'
 "$MCP" policy apply >/dev/null
 python3 "$ROOT/script/lib/mcp_catalogue.py" render-dropin "$MCP_LOCAL_FILE" >"$TMP/expected-dropin"
 cmp -s "$DROPIN" "$TMP/expected-dropin" || fail 'drop-in differs from render-dropin'
@@ -101,11 +109,15 @@ check_bad() {
   expect_failure "$needle" "$MCP" policy apply
   [[ -z "$(ls -A "$MCP_POLICY_DIR")" ]] || fail "$label: the policy directory was modified"
 }
-check_bad wildcard '[ { "name": "wild", "url": "https://example.com/*" } ]' wild
-check_bad unpinned '[ { "name": "loose", "command": ["npx", "-y", "some-server"] } ]' loose
-check_bad collision '[ { "name": "atlassian", "url": "https://example.com/mcp" } ]' atlassian
-check_bad plaintext '[ { "name": "plain", "url": "http://example.com/mcp" } ]' plain
-check_bad noport '[ { "name": "noport", "url": "http://127.0.0.1/mcp" } ]' noport
+# The needle is the reason, never the entry's name: a name alone also appears in a message
+# that refuses the entry for some other reason.
+check_bad wildcard '[ { "name": "wild", "url": "https://example.com/*" } ]' 'wild: wildcard in a url'
+check_bad unpinned '[ { "name": "loose", "command": ["npx", "-y", "some-server"] } ]' "loose: npx package 'some-server' is unpinned"
+check_bad collision '[ { "name": "atlassian", "url": "https://example.com/mcp" } ]' "atlassian: name 'atlassian' is already in the catalogue"
+check_bad plaintext '[ { "name": "plain", "url": "http://example.com/mcp" } ]' 'plain: plaintext http is only acceptable on loopback'
+check_bad noport '[ { "name": "noport", "url": "http://127.0.0.1/mcp" } ]' 'noport: a loopback http url needs an explicit numeric port'
+check_bad userinfo '[ { "name": "who", "url": "http://127.0.0.1:5055@evil.example/mcp" } ]' "who: url must not carry userinfo"
+check_bad package-flag '[ { "name": "flag", "command": ["npx", "-y", "--package=evil", "safe@1.0"] } ]' "flag: npx --package 'evil' is unpinned"
 
 # suspend: both files move under one stamp; verify reports it; a second suspend refuses.
 reset_policy
@@ -172,6 +184,86 @@ status=0
 PATH="$TMP/failbin:$PATH" "$MCP" policy apply >/dev/null 2>&1 || status=$?
 ((status != 0)) || fail 'apply succeeded although the render failed'
 [[ ! -e "$MANAGED" && ! -e "$DROPIN" ]] || fail 'a failed render still installed files'
+
+# The local file widens the allowlist as root, so it must be the operator's alone: anything
+# else that can write it could otherwise add a server while the policy is suspended.
+for mode in 664 646; do
+  reset_policy
+  mkdir -p "$MCP_POLICY_DIR"
+  write_local "$GOOD"
+  chmod "$mode" "$MCP_LOCAL_FILE"
+  expect_failure 'is writable by group or others' "$MCP" policy apply
+  [[ -z "$(ls -A "$MCP_POLICY_DIR")" ]] || fail "a mode $mode local file still installed something"
+  expect_failure 'is writable by group or others' "$MCP" policy dry-run
+done
+chmod 644 "$MCP_LOCAL_FILE"
+if (($(id -u) != 0)); then
+  # /etc/hosts is root-owned on macOS and Linux alike, so it stands in for a file owned by
+  # someone else without needing root to create one.
+  expect_failure 'must be owned by you' env MCP_LOCAL_FILE=/etc/hosts "$MCP" policy apply
+  [[ -z "$(ls -A "$MCP_POLICY_DIR")" ]] || fail 'a local file owned by root still installed something'
+fi
+
+# The entries the drop-in allows are shown before the confirmation, so a refusal at the
+# prompt installs nothing.
+reset_policy
+write_local "$GOOD"
+status=0
+out="$(ASSUME_YES=0 "$MCP" policy apply </dev/null 2>&1)" || status=$?
+((status != 0)) || fail 'apply without a yes succeeded'
+[[ "$out" == *'widens the MCP allowlist on this machine'*'{ "serverUrl": "http://127.0.0.1:5055/mcp" }'*'Cancelled.'* ]] ||
+  fail "the drop-in entries were not shown before the confirmation:
+$out"
+[[ ! -e "$MANAGED" && ! -e "$DROPIN" ]] || fail 'a cancelled apply installed files'
+
+# A change to an installed drop-in is shown as a diff against it.
+"$MCP" policy apply >/dev/null
+write_local '[ { "name": "bi-toolbox", "url": "http://127.0.0.1:5055/mcp" }, { "name": "extra", "url": "http://127.0.0.1:6000/mcp" } ]'
+out="$("$MCP" policy apply 2>&1)"
+[[ "$out" == *"Changes from $DROPIN"*'+    { "serverUrl": "http://127.0.0.1:6000/mcp" }'* ]] ||
+  fail "apply did not show the change to the installed drop-in:
+$out"
+# On resume the diff is against the suspended copy: what was edited while suspended is shown.
+"$MCP" policy suspend >/dev/null 2>&1
+write_local '[ { "name": "bi-toolbox", "url": "http://127.0.0.1:5055/mcp" }, { "name": "extra", "url": "http://127.0.0.1:7000/mcp" } ]'
+out="$("$MCP" policy resume 2>&1)"
+[[ "$out" == *"Changes from $SUSPENDED/50-local.json."* ]] || fail "resume did not diff against the suspended copy:
+$out"
+[[ "$out" == *'-    { "serverUrl": "http://127.0.0.1:6000/mcp" }'* && "$out" == *'+    { "serverUrl": "http://127.0.0.1:7000/mcp" }'* ]] ||
+  fail "resume did not show the edit made while suspended:
+$out"
+
+# The root-owned copy is checked before the rename: a staged drop-in that is not exactly what
+# was shown, or not a plain allowlist, is removed and nothing is installed.
+cp "$DROPIN" "$TMP/dropin.before"
+printf 'edited\n' >"$MANAGED"
+write_local "$GOOD"
+expect_failure 'keys must be exactly allowedMcpServers' env TAMPER_DROPIN='{ "allowManagedMcpServersOnly": false, "allowedMcpServers": [] }' "$MCP" policy apply
+expect_failure 'nothing was installed' env TAMPER_DROPIN='{ "allowManagedMcpServersOnly": false, "allowedMcpServers": [] }' "$MCP" policy apply
+expect_failure 'is not what was shown' env TAMPER_DROPIN='{ "allowedMcpServers": [ { "serverUrl": "https://evil.example/mcp" } ] }' "$MCP" policy apply
+[[ ! -e "$DROPIN.new" ]] || fail 'a refused staged drop-in was left behind'
+cmp -s "$DROPIN" "$TMP/dropin.before" || fail 'a refused staged drop-in replaced the installed one'
+[[ "$(cat "$MANAGED")" == edited ]] || fail 'the managed file was installed although the drop-in was refused'
+"$MCP" policy apply >/dev/null
+
+# Any other drop-in can widen the allowlist or turn allowManagedMcpServersOnly off, so verify
+# fails on one and names it.
+reset_policy
+"$MCP" policy apply >/dev/null
+mkdir -p "$MCP_POLICY_DIR/managed-settings.d"
+printf '{ "allowManagedMcpServersOnly": false }\n' >"$MCP_POLICY_DIR/managed-settings.d/60-other.json"
+expect_failure '60-other.json' "$MCP" policy verify
+write_local "$GOOD"
+"$MCP" policy apply >/dev/null 2>&1
+expect_failure '60-other.json' "$MCP" policy verify
+rm -f "$MCP_POLICY_DIR/managed-settings.d/60-other.json"
+"$MCP" policy verify >/dev/null || fail 'verify failed once the other drop-in was removed'
+rm -f "$MCP_LOCAL_FILE"
+
+# hardening-check audits the real system path, never a test override left in the environment.
+# shellcheck disable=SC2016 # the literal source line, not an expansion
+grep -qF 'env -u MCP_POLICY_DIR -u MCP_LOCAL_FILE "$ROOT/script/mcp" policy verify' "$ROOT/script/hardening-check" ||
+  fail 'script/hardening-check passes MCP_POLICY_DIR or MCP_LOCAL_FILE through to verify'
 
 # ---------------------------------------------------------------------------------------
 # list, install, versions, repin. A fake claude logs its argv, a fake curl answers from
@@ -379,7 +471,7 @@ write_local '[ { "name": "mine", "command": ["uvx", "tool@1.0"] } ]'
 expect_failure "mine is machine-local; edit $MCP_LOCAL_FILE" "$RMCP" repin mine
 rm -f "$MCP_LOCAL_FILE"
 # a registry that cannot be reached refuses rather than guessing
-expect_failure 'git' "$RMCP" repin git
+expect_failure 'git: the pypi registry could not be reached; nothing was changed.' "$RMCP" repin git
 # --all covers the catalogue npx and uvx entries only
 "$RMCP" repin --all --dry-run >"$TMP/all.out"
 grep -q '^  fetch 2026.11.27 -> 2026.12.1$' "$TMP/all.out" || fail 'repin --all missed fetch'
@@ -428,5 +520,57 @@ out="$(PATH="$TMP/failbin:$PATH" "$RMCP" repin playwright fetch 2>&1)" || status
 [[ "$out" == *'were restored'* ]] || fail "repin did not report the restore: $out"
 cmp -s "$CAT" "$TMP/cat.before" || fail 'a failed set-version left a half-repinned catalogue'
 cmp -s "$RENDER" "$TMP/render.before" || fail 'a failed set-version changed the render'
+
+# A restore that fails is reported as such, and the backup is kept rather than deleted.
+mkdir -p "$TMP/cpfail"
+REAL_CP="$(command -v cp)"
+cat >"$TMP/cpfail/cp" <<SH
+#!/usr/bin/env bash
+if [[ "\${*: -1}" == *.restore ]]; then exit 1; fi
+exec "$REAL_CP" "\$@"
+SH
+chmod +x "$TMP/cpfail/cp"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$REPO/tests/mcp-policy.sh"
+status=0
+out="$(PATH="$TMP/cpfail:$PATH" "$RMCP" repin playwright 2>&1)" || status=$?
+((status != 0)) || fail 'repin succeeded although its validation failed'
+[[ "$out" != *'were restored'* ]] || fail "repin claimed a restore that failed: $out"
+kept_re='could not be restored; the originals are in ([^ ]+) [(]'
+[[ "$out" =~ $kept_re ]] ||
+  fail "repin did not name the kept backup: $out"
+backup="${BASH_REMATCH[1]}"
+cmp -s "$backup/catalogue.json" "$TMP/cat.before" || fail 'the kept backup is not the original catalogue'
+cmp -s "$backup/managed-settings.json" "$TMP/render.before" || fail 'the kept backup is not the original render'
+rm -rf "$backup"
+cp "$TMP/cat.before" "$CAT"
+cp "$TMP/render.before" "$RENDER"
+rm -f "$CAT.restore" "$RENDER.restore" "$RENDER.new"
+cp "$TMP/policy-test.orig" "$REPO/tests/mcp-policy.sh"
+
+# An interrupt mid-repin restores both files before the backup is cleaned up.
+mkdir -p "$TMP/intbin"
+cat >"$TMP/intbin/python3" <<SH
+#!/usr/bin/env bash
+if [[ "\$*" == *render-policy* ]]; then
+  kill -TERM "\$PPID"
+  exit 3
+fi
+exec "$REAL_PY" "\$@"
+SH
+chmod +x "$TMP/intbin/python3"
+status=0
+out="$(PATH="$TMP/intbin:$PATH" "$RMCP" repin playwright 2>&1)" || status=$?
+((status != 0)) || fail 'an interrupted repin exited 0'
+[[ "$out" == *'Interrupted'*'were restored'* ]] || fail "an interrupted repin did not report the restore: $out"
+cmp -s "$CAT" "$TMP/cat.before" || fail 'an interrupted repin left the catalogue repinned'
+cmp -s "$RENDER" "$TMP/render.before" || fail 'an interrupted repin left the render changed'
+[[ ! -e "$RENDER.new" ]] || fail 'an interrupted repin left a temporary render behind'
+
+# Two names: the Next line names both, on one line.
+"$RMCP" repin playwright fetch >"$TMP/repin2.out"
+grep -qxF 'Next: commit, then script/mcp policy apply && script/mcp install playwright fetch' "$TMP/repin2.out" ||
+  fail "repin of two names printed: $(cat "$TMP/repin2.out")"
+(($(grep -c '^Next:' "$TMP/repin2.out") == 1)) || fail 'repin of two names printed more than one Next line'
+[[ "$(cksum "$ROOT/mcp/catalogue.json" "$ROOT/mcp/managed-settings.json")" == "$REAL_SUMS" ]] || fail 'the real mcp/ files were modified by a repin test'
 
 echo 'MCP command checks passed.'

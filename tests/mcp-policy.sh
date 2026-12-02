@@ -19,8 +19,14 @@ LOCK="$ROOT/mcp/toolhive.lock"
 VALIDATOR="$(
   cat <<'PY'
 import json
-import re
 import sys
+
+# The URL and command rules are the catalogue module's, imported rather than copied, so the
+# catalogue, the local file and this policy check cannot drift apart. Only the policy-level
+# rules live here.
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[2])
+from mcp_catalogue import command_problems, url_problems  # noqa: E402
 
 path = sys.argv[1]
 with open(path) as handle:
@@ -41,22 +47,6 @@ if not isinstance(allowed, list):
 if not isinstance(policy.get("deniedMcpServers", []), list):
     errors.append("deniedMcpServers must be a list")
 
-# Package specs that resolve at run time rather than to a fixed version. Each
-# of these fetches whatever upstream publishes, which is the exact pattern
-# ADR-006 exists to prevent.
-RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
-UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
-
-
-def spec_is_pinned(arg: str) -> bool:
-    """A package spec must carry an explicit version."""
-    if UNPINNED.search(arg):
-        return False
-    # Strip a leading scope so @scope/name is not mistaken for a version.
-    body = arg[1:] if arg.startswith("@") else arg
-    return "@" in body
-
-
 for index, entry in enumerate(allowed):
     where = f"allowedMcpServers[{index}]"
     if not isinstance(entry, dict) or len(entry) != 1:
@@ -76,67 +66,17 @@ for index, entry in enumerate(allowed):
         errors.append(f"{where}: unknown key {key!r}")
         continue
 
+    # url_problems refuses a wildcard anywhere (scheme, host, port or path: each widens the
+    # entry past the one endpoint that was reviewed), userinfo, a scheme other than http or
+    # https, and plaintext http off loopback. command_problems requires every resolver
+    # package spec, including a --package/-p/--from value, to carry an explicit version:
+    # serverCommand matches argument for argument, so a pinned entry refuses every unpinned
+    # variant.
     if key == "serverUrl":
-        if not isinstance(value, str) or not value:
-            errors.append(f"{where}: serverUrl must be a non-empty string")
-            continue
-        match = re.match(r"^(https?|\*)://([^/]+)", value)
-        if not match:
-            errors.append(f"{where}: serverUrl must start with a scheme and host")
-            continue
-        scheme, authority = match.group(1), match.group(2)
-
-        # Split host from port, keeping bracketed IPv6 literals intact.
-        if authority.startswith("["):
-            close = authority.find("]")
-            host, rest = authority[: close + 1], authority[close + 1 :]
-            port = rest[1:] if rest.startswith(":") else ""
-        elif ":" in authority:
-            host, _, port = authority.partition(":")
-        else:
-            host, port = authority, ""
-
-        loopback = host.lower() in ("localhost", "127.0.0.1", "[::1]")
-
-        if scheme == "http" and not loopback:
-            errors.append(f"{where}: plaintext http is only acceptable on loopback")
-
-        # ToolHive assigns a random proxy port unless one is given, and a
-        # wildcard port would allow any process listening on loopback to be
-        # loaded as an MCP server. Fix the port instead.
-        if loopback and port == "*":
-            errors.append(
-                f"{where}: wildcard loopback port allows any local listener; "
-                "run the server with `thv run --proxy-port <port>` and pin it"
-            )
-        elif not loopback and "*" in value:
-            # A wildcard anywhere (scheme, host, port or path) widens the allowlist past the
-            # one endpoint that was reviewed: `https://*.example.com/*` admits every
-            # subdomain, including one an attacker can register or take over.
-            errors.append(
-                f"{where}: wildcard in a non-loopback serverUrl allows endpoints that were "
-                "never reviewed; pin the exact URL"
-            )
-        continue
-
-    if not isinstance(value, list) or not value or not all(isinstance(a, str) for a in value):
-        errors.append(f"{where}: serverCommand must be a non-empty list of strings")
-        continue
-
-    # serverCommand matches exactly, argument for argument, so a pinned command
-    # in the allowlist means every unpinned variant is refused.
-    program = value[0].rsplit("/", 1)[-1]
-    if program in RESOLVERS:
-        # Only the first non-flag argument is the package spec; everything
-        # after it belongs to the server being run, not to the resolver.
-        spec = next((a for a in value[1:] if not a.startswith("-")), None)
-        if spec is None:
-            errors.append(f"{where}: {program} invocation names no package")
-        elif not spec_is_pinned(spec):
-            errors.append(
-                f"{where}: {program} package {spec!r} is unpinned; "
-                "require an explicit version (ADR-006)"
-            )
+        found = url_problems(value, local=False)
+    else:
+        found = command_problems(value)
+    errors += [f"{where}: {problem}" for problem in found]
 
 if errors:
     print(f"{path}: policy validation failed", file=sys.stderr)
@@ -149,7 +89,12 @@ print(f"MCP policy: OK ({len(allowed)} allowed, "
 PY
 )"
 
-python3 -c "$VALIDATOR" "$POLICY"
+# -B: importing the module must not leave a __pycache__ in script/lib.
+run_validator() { # <policy file>
+  python3 -B -c "$VALIDATOR" "$1" "$ROOT/script/lib"
+}
+
+run_validator "$POLICY"
 
 # Prove the validator actually validates.
 #
@@ -185,7 +130,7 @@ cat >"$fixture" <<'JSON'
   ]
 }
 JSON
-if python3 -c "$VALIDATOR" "$fixture" >/dev/null 2>&1; then
+if run_validator "$fixture" >/dev/null 2>&1; then
   echo 'The MCP validator accepted a policy it must reject.' >&2
   echo 'The fixture contains a serverName entry, a plaintext http URL, a wildcard' >&2
   echo 'port, two unpinned resolver specs and an unknown key. If this passes, the' >&2
@@ -199,7 +144,7 @@ fi
 for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
   printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "%s"}], "deniedMcpServers": []}\n' \
     "$bad_url" >"$fixture"
-  if wildcard_err="$(python3 -c "$VALIDATOR" "$fixture" 2>&1 >/dev/null)"; then
+  if wildcard_err="$(run_validator "$fixture" 2>&1 >/dev/null)"; then
     echo "The MCP validator accepted a wildcard serverUrl: $bad_url" >&2
     exit 1
   fi
@@ -212,7 +157,7 @@ done
 
 # The plaintext-http rule, one defect: an http URL on the real host, nothing else wrong.
 printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "http://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' >"$fixture"
-if http_err="$(python3 -c "$VALIDATOR" "$fixture" 2>&1 >/dev/null)"; then
+if http_err="$(run_validator "$fixture" 2>&1 >/dev/null)"; then
   echo "The MCP validator accepted a plaintext http serverUrl." >&2
   exit 1
 fi
@@ -279,7 +224,7 @@ expect_refused() { # <word> <json>
     echo "The catalogue validator accepted a ${word} defect: $body" >&2
     exit 1
   fi
-  grep -qF "$word" <<<"$err" || {
+  grep -qF -- "$word" <<<"$err" || {
     echo "The catalogue validator refused $body, but not for '$word':" >&2
     echo "$err" >&2
     exit 1
@@ -310,6 +255,84 @@ if python3 "$CAT_PY" validate "$fixture" --local --catalogue "$CATALOGUE" >/dev/
   echo 'A loopback http url without a port was accepted.' >&2
   exit 1
 fi
+
+# Each bypass below was accepted by at least one of the three validators (catalogue, local
+# file, policy). Every one must be refused by all three, for its own reason. One process runs
+# them all: this file runs inside every `script/mcp policy apply`, so it stays fast.
+VALIDATOR="$VALIDATOR" python3 -B - "$ROOT/script/lib" "$CATALOGUE" "$fixture" <<'PY'
+import contextlib
+import io
+import json
+import os
+import sys
+
+lib, catalogue, fixture = sys.argv[1:4]
+sys.path.insert(0, lib)
+import mcp_catalogue as m  # noqa: E402
+
+reserved = m.reserved_names(catalogue)
+validator = compile(os.environ["VALIDATOR"], "<policy validator>", "exec")
+CASES = [
+    # userinfo: everything before '@' is a username, so the host is what follows it.
+    ("userinfo", "url", "https://localhost:1@*/mcp"),
+    ("userinfo", "url", "http://127.0.0.1:5055@evil.example/mcp"),
+    # A wildcard anywhere, loopback included: it matches https://127.0.0.1:443@attacker.example/.
+    ("wildcard", "url", "https://127.0.0.1:443*/mcp"),
+    ("wildcard", "url", "http://127.0.0.1:5055/*"),
+    # The scheme is literally http or https; a wildcard scheme also escaped the port rule.
+    ("scheme", "url", "*://localhost/mcp"),
+    ("scheme", "url", "HTTPS://mcp.example.com/mcp"),
+    ("port", "url", "https://mcp.example.com:44x/mcp"),
+    # A value-taking resolver flag names a package too, and it must be pinned (ADR-006).
+    ("--package 'evil' is unpinned", "command", ["npx", "-y", "--package=evil", "safe@1.0"]),
+    ("--package 'evil' is unpinned", "command", ["npx", "-y", "--package", "evil", "safe@1.0"]),
+    ("-p 'evil' is unpinned", "command", ["npx", "-p", "evil", "safe@1.0"]),
+    ("-p 'evil' is unpinned", "command", ["npx", "-p=evil", "safe@1.0"]),
+    ("--from 'evil' is unpinned", "command", ["uvx", "--from", "evil", "safe@1.0"]),
+    ("--from 'evil' is unpinned", "command", ["uvx", "--from=evil", "safe@1.0"]),
+    ("--package names no value", "command", ["npx", "-y", "--package"]),
+]
+
+
+def policy_errors(key, value):
+    """The policy validator's stderr when it refuses, None when it accepts."""
+    with open(fixture, "w") as handle:
+        json.dump({"allowManagedMcpServersOnly": True, "allowedMcpServers": [{key: value}],
+                   "deniedMcpServers": []}, handle)
+    err = io.StringIO()
+    saved, sys.argv = sys.argv, ["-c", fixture, lib]
+    code = 0
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            exec(validator, {"__name__": "__main__"})
+    except SystemExit as stop:
+        code = stop.code
+    finally:
+        sys.argv = saved
+    return None if code in (None, 0) else err.getvalue()
+
+
+failed = []
+for reason, kind, value in CASES:
+    found = {
+        "catalogue": "\n".join(p for _, p in m.validate_data([{"name": "a", "source": "user", kind: value}])),
+        "local": "\n".join(p for _, p in m.validate_data([{"name": "mine", kind: value}], True, reserved)),
+        "policy": policy_errors("serverUrl" if kind == "url" else "serverCommand", value),
+    }
+    for where, text in found.items():
+        if not text:
+            failed.append(f"the {where} validator accepted {value!r}")
+        elif reason not in text:
+            failed.append(f"the {where} validator refused {value!r}, but not for {reason!r}: {text}")
+if failed:
+    sys.exit("\n".join(failed))
+PY
+# ...and a pinned value is accepted.
+printf '%s\n' '[{ "name": "a", "source": "user", "command": ["npx", "-y", "--package=evil@1.0", "safe@1.0"] }]' >"$fixture"
+python3 "$CAT_PY" validate "$fixture" || {
+  echo 'A pinned --package value was refused.' >&2
+  exit 1
+}
 
 # A malformed name or an unreadable catalogue is a clean refusal, never a traceback.
 expect_refused name '[{ "name": ["a"], "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }]'
