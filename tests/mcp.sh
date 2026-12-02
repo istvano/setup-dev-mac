@@ -183,6 +183,8 @@ mkdir -p "$CURL_FIXTURES"
 cat >"$TMP/bin/claude" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CLAUDE_LOG"
+printf '<%s>' "$@" >>"$CLAUDE_LOG.argv"
+printf '\n' >>"$CLAUDE_LOG.argv"
 SH
 cat >"$TMP/bin/curl" <<'SH'
 #!/usr/bin/env bash
@@ -208,8 +210,26 @@ claude_calls() {
   [[ -f "$CLAUDE_LOG" ]] && cat "$CLAUDE_LOG" || true
 }
 reset_claude() {
-  rm -f "$CLAUDE_LOG"
+  rm -f "$CLAUDE_LOG" "$CLAUDE_LOG.argv"
 }
+
+# These checks run against a temporary copy of the repository whose catalogue carries FIXED
+# pins, so a real `script/mcp repin` (which moves the live pins) cannot turn them red, and
+# repin never edits the working tree.
+REPO="$TMP/repo"
+rm -rf "$REPO"
+mkdir -p "$REPO"
+cp -R "$ROOT/script" "$ROOT/tests" "$ROOT/mcp" "$REPO/"
+CAT="$REPO/mcp/catalogue.json"
+RENDER="$REPO/mcp/managed-settings.json"
+for pin in playwright=0.0.86 context7=4.9.1 fetch=2026.11.27 git=2026.11.27 sequential-thinking=2.2.0 slack=1.3.0 chrome-devtools=1.11.0; do
+  python3 "$REPO/script/lib/mcp_catalogue.py" set-version "$CAT" "${pin%%=*}" "${pin#*=}"
+done
+python3 "$REPO/script/lib/mcp_catalogue.py" render-policy "$CAT" >"$RENDER"
+bash "$REPO/tests/mcp-policy.sh" >/dev/null || fail 'the fixture catalogue fails tests/mcp-policy.sh'
+MCP="$REPO/script/mcp"
+FIXED_RENDER="$TMP/fixed-render.json"
+cp "$RENDER" "$FIXED_RENDER"
 
 # list
 reset_policy
@@ -237,6 +257,7 @@ expect_failure 'playwright is not in the installed policy; run script/mcp policy
 [[ -z "$(claude_calls)" ]] || fail 'install called claude although the policy is not installed'
 
 "$MCP" policy apply >/dev/null
+[[ -f "$MANAGED" ]] || fail 'policy apply did not install the fixture policy'
 # Not installable here
 expect_failure 'gmail is brought by claude.ai; there is nothing to install.' "$MCP" install gmail
 expect_failure 'chrome-devtools is brought by its plugin; there is nothing to install.' "$MCP" install chrome-devtools
@@ -310,20 +331,14 @@ fixture https://registry.npmjs.org/chrome-devtools-mcp '{"dist-tags":{"latest":"
 grep -qxF 'current  chrome-devtools 1.11.0 (pin follows the plugin)' <<<"$("$MCP" versions)" || fail 'versions: chrome-devtools current line'
 rm -f "$MCP_LOCAL_FILE"
 
-# repin runs against a temporary copy of the repository, never the working tree
-REPO="$TMP/repo"
-rm -rf "$REPO"
-mkdir -p "$REPO"
-cp -R "$ROOT/script" "$ROOT/tests" "$ROOT/mcp" "$REPO/"
+# repin, against the same temporary copy
 RMCP="$REPO/script/mcp"
-CAT="$REPO/mcp/catalogue.json"
-RENDER="$REPO/mcp/managed-settings.json"
 before="$(cat "$CAT")"
 
 "$RMCP" repin --dry-run playwright >"$TMP/dry.out"
 grep -q 'playwright 0.0.86 -> 0.0.90' "$TMP/dry.out" || fail 'repin --dry-run does not show the change'
 [[ "$(cat "$CAT")" == "$before" ]] || fail 'repin --dry-run changed the catalogue'
-cmp -s "$RENDER" "$ROOT/mcp/managed-settings.json" || fail 'repin --dry-run changed the render'
+cmp -s "$RENDER" "$FIXED_RENDER" || fail 'repin --dry-run changed the render'
 
 "$RMCP" repin playwright >"$TMP/repin.out"
 grep -qF '"@playwright/mcp@0.0.90"' "$CAT" || fail 'repin did not rewrite the playwright pin'
@@ -352,5 +367,50 @@ expect_failure 'git' "$RMCP" repin git
 # --all covers the catalogue npx and uvx entries only
 "$RMCP" repin --all --dry-run >"$TMP/all.out"
 grep -q '^  fetch 2026.11.27 -> 2026.12.1$' "$TMP/all.out" || fail 'repin --all missed fetch'
+
+# An argument with a space stays one argument: registered whole, and compared as a list.
+SPACED='[ { "name": "spaced", "command": ["node", "/Users/x/My Projects/s.js"] } ]'
+reset_claude
+write_local "$SPACED"
+"$MCP" policy apply >/dev/null
+rm -f "$CLAUDE_CONFIG_FILE"
+"$MCP" install spaced >/dev/null
+[[ "$(cat "$CLAUDE_LOG.argv")" == '<mcp><add><-s><user><spaced><--><node></Users/x/My Projects/s.js>' ]] || fail "install split an argument: $(cat "$CLAUDE_LOG.argv")"
+write_config '{"mcpServers":{"spaced":{"type":"stdio","command":"node","args":["/Users/x/My Projects/s.js"]}}}'
+grep -qE $'^spaced\t.*\tyes$' <<<"$("$MCP" list)" || fail 'list: a registered spaced argument should be yes'
+reset_claude
+"$MCP" install spaced >/dev/null
+[[ -z "$(claude_calls)" ]] || fail 'install re-registered an equal command with a space'
+write_config '{"mcpServers":{"spaced":{"type":"stdio","command":"node","args":["/Users/x/My","Projects/s.js"]}}}'
+grep -qE $'^spaced\t.*\tdiffers$' <<<"$("$MCP" list)" || fail 'list: a re-split command must be differs, not yes'
+# A control character in an argument is refused by the validator.
+write_local '[ { "name": "tabby", "command": ["node", "a\tb"] } ]'
+expect_failure 'control characters' "$MCP" policy dry-run
+rm -f "$MCP_LOCAL_FILE"
+"$MCP" policy apply >/dev/null
+
+# repin failure paths restore both files byte for byte.
+cp "$CAT" "$TMP/cat.before"
+cp "$RENDER" "$TMP/render.before"
+cp "$REPO/tests/mcp-policy.sh" "$TMP/policy-test.orig"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$REPO/tests/mcp-policy.sh"
+fixture https://registry.npmjs.org/@playwright/mcp '{"dist-tags":{"latest":"0.0.91"}}'
+expect_failure 'were restored' "$RMCP" repin playwright
+cmp -s "$CAT" "$TMP/cat.before" || fail 'a failed validation left the catalogue repinned'
+cmp -s "$RENDER" "$TMP/render.before" || fail 'a failed validation left the render changed'
+[[ ! -e "$RENDER.new" ]] || fail 'repin left a temporary render behind'
+cp "$TMP/policy-test.orig" "$REPO/tests/mcp-policy.sh"
+# set-version fails for the second name, after the first was already rewritten.
+cat >"$TMP/failbin/python3" <<SH
+#!/usr/bin/env bash
+if [[ "\$*" == *set-version*fetch* ]]; then exit 3; fi
+exec "$REAL_PY" "\$@"
+SH
+status=0
+out="$(PATH="$TMP/failbin:$PATH" "$RMCP" repin playwright fetch 2>&1)" || status=$?
+((status != 0)) || fail 'repin succeeded although a set-version failed'
+[[ "$out" == *'were restored'* ]] || fail "repin did not report the restore: $out"
+cmp -s "$CAT" "$TMP/cat.before" || fail 'a failed set-version left a half-repinned catalogue'
+cmp -s "$RENDER" "$TMP/render.before" || fail 'a failed set-version changed the render'
 
 echo 'MCP command checks passed.'

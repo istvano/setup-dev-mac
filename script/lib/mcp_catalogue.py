@@ -13,7 +13,8 @@ Standard library only: a clean macOS has a python3 shim and nothing else.
     mcp_catalogue.py canonical FILE
     mcp_catalogue.py rows FILE [--origin catalogue|local]
     mcp_catalogue.py set-version FILE NAME VERSION
-    mcp_catalogue.py registered CONFIG NAME
+    mcp_catalogue.py registration CONFIG FILE NAME     (yes|differs|no)
+    mcp_catalogue.py command-args FILE NAME            (one argument per NUL-terminated record)
     mcp_catalogue.py latest-version npm|pypi          (registry JSON on stdin)
     mcp_catalogue.py in-policy INSTALLED FILE NAME
 """
@@ -32,6 +33,7 @@ RESOLVERS = {"npx", "uvx", "pipx", "bunx", "pnpm", "dlx"}
 REGISTRY = {"npx": "npm", "uvx": "pypi"}
 # A concrete version starts with a digit: it cannot be a tag such as latest or next.
 VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+!_-]*$")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 UNPINNED = re.compile(r"@(latest|next|beta|canary|\*)$")
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]")
 
@@ -65,6 +67,8 @@ def url_problems(value, local):
     problems = []
     if not isinstance(value, str) or not value:
         return ["url must be a non-empty string"]
+    if CONTROL.search(value) or re.search(r"\s", value):
+        return ["url must not contain whitespace or control characters"]
     match = re.match(r"^(https?|\*)://([^/]+)", value)
     if not match:
         return ["url must start with a scheme and host"]
@@ -97,11 +101,17 @@ def url_problems(value, local):
 def command_problems(value):
     if not isinstance(value, list) or not value or not all(isinstance(a, str) for a in value):
         return ["command must be a non-empty list of strings"]
+    # A tab or newline would corrupt the tab-separated listing and the NUL-separated hand-off
+    # to the shell. A space is fine: machine-local paths need them and arguments are passed whole.
+    if any(CONTROL.search(a) for a in value):
+        return ["command arguments must not contain control characters (tab, newline, ...)"]
     index = package_spec_index(value)
     program = value[0].rsplit("/", 1)[-1]
     if program in RESOLVERS:
         if index is None:
             return [f"{program} invocation names no package"]
+        if re.search(r"\s", value[index]):
+            return [f"{program} package {value[index]!r} must not contain whitespace"]
         if not spec_is_pinned(value[index]):
             return [f"{program} package {value[index]!r} is unpinned; require an explicit version (ADR-006)"]
     return []
@@ -246,7 +256,7 @@ def write_atomically(path, text):
 
 def set_version(path, data, name, version):
     """Return an error message, or None after rewriting path with the new version."""
-    if not isinstance(version, str) or not VERSION_RE.match(version):
+    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
         return f"{version!r} is not a concrete version (it must start with a digit; no tags, spaces or '@')"
     if not isinstance(data, list):
         return f"{path}: top level must be a list"
@@ -281,16 +291,20 @@ def set_version(path, data, name, version):
     return None
 
 
-def registered_entry(config, name):
-    """The registration of NAME in a Claude config as one line, or None."""
-    server = (config.get("mcpServers") or {}).get(name) if isinstance(config, dict) else None
+def registration_state(config, entry):
+    """yes | differs | no: is the entry registered with Claude Code exactly as declared?
+
+    Commands are compared as argument lists, so "a b" is not ["a", "b"].
+    """
+    server = (config.get("mcpServers") or {}).get(entry["name"]) if isinstance(config, dict) else None
     if not isinstance(server, dict):
-        return None
-    if server.get("url"):
-        return server["url"]
+        return "no"
+    if "url" in entry:
+        return "yes" if server.get("url") == entry["url"] else "differs"
+    have = None
     if isinstance(server.get("command"), str):
-        return " ".join([server["command"], *[str(a) for a in server.get("args") or []]])
-    return None
+        have = [server["command"], *(server.get("args") or [])]
+    return "yes" if have == entry["command"] else "differs"
 
 
 def in_policy(installed, entry):
@@ -322,8 +336,12 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("name")
     p.add_argument("version")
-    p = sub.add_parser("registered")
+    p = sub.add_parser("registration")
     p.add_argument("config")
+    p.add_argument("file")
+    p.add_argument("name")
+    p = sub.add_parser("command-args")
+    p.add_argument("file")
     p.add_argument("name")
     p = sub.add_parser("latest-version")
     p.add_argument("registry", choices=("npm", "pypi"))
@@ -339,20 +357,10 @@ def main(argv=None):
             latest = body["dist-tags"]["latest"] if args.registry == "npm" else body["info"]["version"]
         except (ValueError, KeyError, TypeError) as error:
             return fail(f"no version in the registry answer: {error!r}")
-        if not isinstance(latest, str) or not VERSION_RE.match(latest):
+        if not isinstance(latest, str) or not VERSION_RE.fullmatch(latest):
             return fail(f"the registry answered {latest!r}, which is not a concrete version")
         print(latest)
         return 0
-    if args.cmd == "registered":
-        try:
-            found = registered_entry(load(args.config), args.name)
-        except (OSError, ValueError):
-            return 1
-        if found is None:
-            return 1
-        print(found)
-        return 0
-
     if args.cmd == "validate":
         if args.local and not args.catalogue:
             return fail("--local needs --catalogue")
@@ -382,6 +390,25 @@ def main(argv=None):
         error = set_version(args.file, data, args.name, args.version)
         if error:
             return fail(error)
+    elif args.cmd == "registration":
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("name") == args.name:
+                try:
+                    config = load(args.config)
+                except (OSError, ValueError):
+                    config = {}
+                print(registration_state(config, entry))
+                return 0
+        return fail(f"{args.name} is not in {args.file}")
+    elif args.cmd == "command-args":
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("name") == args.name:
+                if not isinstance(entry.get("command"), list):
+                    return fail(f"{args.name} has no command")
+                for arg in entry["command"]:
+                    sys.stdout.write(arg + "\0")
+                return 0
+        return fail(f"{args.name} is not in {args.file}")
     elif args.cmd == "in-policy":
         try:
             installed = load(args.installed)

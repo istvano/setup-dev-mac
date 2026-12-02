@@ -359,7 +359,7 @@ rm -f "$copy"
 # refuses. Each refused value would otherwise write an unpinned or empty spec.
 sv_dir="$(mktemp -d)"
 cp "$CATALOGUE" "$sv_dir/catalogue.json"
-for bad_version in '' latest next '*' '1.0 beta' '1@2' beta; do
+for bad_version in '' latest next '*' '1.0 beta' '1@2' beta $'0.0.90\n' '0.0.90 '; do
   if err="$(python3 "$CAT_PY" set-version "$sv_dir/catalogue.json" playwright "$bad_version" 2>&1)"; then
     echo "set-version accepted the version '$bad_version'." >&2
     rm -rf "$sv_dir"
@@ -376,6 +376,10 @@ for bad_version in '' latest next '*' '1.0 beta' '1@2' beta; do
     exit 1
   }
 done
+# The validator refuses whitespace and control characters that would survive a loose `$`.
+expect_refused whitespace $'[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0 "] }]'
+expect_refused control '[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0\n"] }]'
+expect_refused control '[{ "name": "a", "source": "user", "command": ["node", "a\tb"] }]'
 # A catalogue that cannot be re-rendered is left exactly as it was, not truncated.
 printf '%s\n' '[{ "name": "a", "source": "user", "command": ["npx", "-y", "pkg@1.0.0"] }, { "source": "user", "command": ["x"] }]' >"$sv_dir/broken.json"
 cp "$sv_dir/broken.json" "$sv_dir/broken.orig"

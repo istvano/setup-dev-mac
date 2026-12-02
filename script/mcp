@@ -305,22 +305,14 @@ find_row() {
   IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$found"
 }
 
-# What Claude Code has registered under NAME, as one line; empty when nothing.
-registered_as() {
-  python3 "$HELPER" registered "$CLAUDE_CONFIG" "$1" 2>/dev/null || true
-}
-
-# yes | differs | no
+# yes | differs | no, for the entry NAME of the catalogue or (origin local) the local file.
+# The comparison is done on argument lists in the helper, never on a space-joined string.
 registration_state() {
-  local have
-  have="$(registered_as "$1")"
-  if [[ -z "$have" ]]; then
-    printf 'no\n'
-  elif [[ "$have" == "$2" ]]; then
-    printf 'yes\n'
-  else
-    printf 'differs\n'
-  fi
+  local name="$1" origin="$2" source="$CATALOGUE" state
+  [[ "$origin" != local ]] || source="$LOCAL_FILE"
+  state="$(python3 "$HELPER" registration "$CLAUDE_CONFIG" "$source" "$name")" ||
+    die "Could not compare the registration of $name."
+  printf '%s\n' "$state"
 }
 
 do_list() {
@@ -332,7 +324,7 @@ do_list() {
     IFS=$'\t' read -r ROW_NAME ROW_SOURCE ROW_KIND ROW_ENTRY ROW_REGISTRY ROW_PACKAGE ROW_VERSION ROW_ORIGIN <<<"$line"
     state="-"
     if [[ "$ROW_SOURCE" == user ]]; then
-      state="$(registration_state "$ROW_NAME" "$ROW_ENTRY")"
+      state="$(registration_state "$ROW_NAME" "$ROW_ORIGIN")"
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$ROW_NAME" "$ROW_SOURCE" "$ROW_ORIGIN" "$ROW_ENTRY" "$state"
   done <<<"$ROWS"
@@ -401,11 +393,12 @@ do_install() {
   done
   command_exists claude || die "The claude CLI is not installed; there is nothing to register with."
 
-  local state
+  local state source arg
   local -a command
+  WORK="$(mktemp -d)"
   for name in "${NAMES[@]}"; do
     find_row "$name"
-    state="$(registration_state "$name" "$ROW_ENTRY")"
+    state="$(registration_state "$name" "$ROW_ORIGIN")"
     if [[ "$state" == yes ]]; then
       log "$name is already registered."
       continue
@@ -417,7 +410,16 @@ do_install() {
     if [[ "$ROW_KIND" == url ]]; then
       claude mcp add --transport http -s user "$name" "$ROW_ENTRY"
     else
-      IFS=' ' read -r -a command <<<"$ROW_ENTRY"
+      # One argument per NUL-terminated record, so an argument with a space stays one
+      # argument. Read from a file, not a process substitution, so a failure is seen.
+      source="$CATALOGUE"
+      [[ "$ROW_ORIGIN" != local ]] || source="$LOCAL_FILE"
+      python3 "$HELPER" command-args "$source" "$name" >"$WORK/args" ||
+        die "Could not read the command of $name."
+      command=()
+      while IFS= read -r -d '' arg; do
+        command+=("$arg")
+      done <"$WORK/args"
       claude mcp add -s user "$name" -- "${command[@]}"
     fi
     success "Registered $name."
@@ -457,6 +459,15 @@ do_versions() {
       printf 'behind   %s %s -> %s%s\n' "$ROW_NAME" "$ROW_VERSION" "$latest" "$suffix"
     fi
   done <<<"$ROWS"
+}
+
+# Restore the catalogue and its render from the backup in WORK, then fail.
+repin_rollback() {
+  local message="$1"
+  rm -f "$DECLARED.new"
+  cp -p "$WORK/catalogue.json" "$CATALOGUE.restore" && mv "$CATALOGUE.restore" "$CATALOGUE"
+  cp -p "$WORK/managed-settings.json" "$DECLARED.restore" && mv "$DECLARED.restore" "$DECLARED"
+  die "$message Both mcp/catalogue.json and mcp/managed-settings.json were restored; nothing was changed."
 }
 
 do_repin() {
@@ -511,18 +522,22 @@ do_repin() {
     return 0
   fi
 
+  # Back both files up first; any failure from here puts them back byte for byte.
+  WORK="$(mktemp -d)"
+  cp -p "$CATALOGUE" "$WORK/catalogue.json"
+  cp -p "$DECLARED" "$WORK/managed-settings.json"
   local index
   for index in "${!changed[@]}"; do
     name="${changed[$index]}"
     python3 "$HELPER" set-version "$CATALOGUE" "$name" "${targets[$index]}" ||
-      die "Could not repin $name; $CATALOGUE was left as the last successful repin wrote it."
+      repin_rollback "Could not repin $name."
   done
-  WORK="$(mktemp -d)"
-  python3 "$HELPER" render-policy "$CATALOGUE" >"$WORK/managed-settings.json" ||
-    die "Could not render the policy from $CATALOGUE."
-  mv "$WORK/managed-settings.json" "$DECLARED"
+  # Rendered inside the repository directory so the final mv is an atomic rename.
+  python3 "$HELPER" render-policy "$CATALOGUE" >"$DECLARED.new" ||
+    repin_rollback "Could not render the policy from $CATALOGUE."
+  mv "$DECLARED.new" "$DECLARED" || repin_rollback "Could not replace $DECLARED."
   bash "$ROOT/tests/mcp-policy.sh" >/dev/null ||
-    die "The repinned catalogue failed tests/mcp-policy.sh; inspect it with git diff."
+    repin_rollback "The repinned catalogue failed tests/mcp-policy.sh."
 
   printf 'Make the same change in setup-dev-win (mcp\\catalogue.json) and setup-dev-linux-wsl (mcp/catalogue.json):\n'
   printf '%s\n' "${lines[@]}"
