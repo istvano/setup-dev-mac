@@ -3129,8 +3129,8 @@ for the other two repositories.
 
 **context7 has two URLs.** Whether the policy's URL match includes the query string is not
 documented, so both `https://mcp.context7.com/mcp` and
-`https://mcp.context7.com/mcp?client=claude-code-plugin` are listed. Acceptance shows which
-one Claude Code matches; the unused entry is then removed.
+`https://mcp.context7.com/mcp?client=claude-code-plugin` are listed. Both are in use (acceptance, 2026-12-03): the context7 plugin connects with the
+query-string URL and a project's `.mcp.json` names the hosted one, so both stay.
 
 **Acceptance (operator).** Four checks on each machine: a new session lists every allowed
 server and connector while Canva stays blocked; a local-file server loads and stops loading
