@@ -375,7 +375,9 @@ def policy_line(entry):
 
 
 def render_policy(data):
-    out = ["{", '  "allowManagedMcpServersOnly": true,']
+    # false, written out (ADR-061): the allowlist is a soft one, so a project's or the user's
+    # settings can add entries to it. Explicit rather than absent, so the render states it.
+    out = ["{", '  "allowManagedMcpServersOnly": false,']
     if data:
         out.append('  "allowedMcpServers": [')
         out.append(",\n".join(policy_line(e) for e in data))

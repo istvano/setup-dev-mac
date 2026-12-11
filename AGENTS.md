@@ -284,6 +284,8 @@ Do not weaken these without explicit user approval and a documented decision:
 - Container ports bind to `127.0.0.1` by default.
 - MCP servers are allowlisted by `serverCommand` or `serverUrl`, never by
   `serverName`, and every package spec carries an explicit version (ADR-029).
+  That binds the catalogue and the machine-local file. The allowlist itself is a
+  soft one, by explicit decision: project and user settings may add entries (ADR-061).
 - Stateful Linux services use named volumes, not macOS bind mounts for data.
 - Scanner source mounts are read-only unless remediation explicitly requires
   writes.

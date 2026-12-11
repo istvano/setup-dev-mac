@@ -3137,3 +3137,46 @@ server and connector while Canva stays blocked; a local-file server loads and st
 once the file is removed and the policy re-applied; suspend fails verify and loads the
 connectors, resume passes it again; and `claude mcp add --transport http probe
 https://example.com/mcp` is still refused. They are open items in `TASKS.md`.
+
+## ADR-061: The MCP allowlist is a soft one; projects allow their own servers
+
+**Status:** accepted, 2026-12-11, at the operator's explicit request. Reverses approach C of
+ADR-060 and the "cannot be widened from a config file" property of ADR-029. The entry rules
+of both are unchanged for the catalogue and the machine-local file.
+
+**Why.** A project server such as blindfold is started by an absolute command with the
+project's own path as an argument. Under ADR-060 each one needed an entry in the
+machine-local file and a `sudo` apply, on every machine, for every project. The operator
+wants a project to declare its own servers in its own settings.
+
+**Decision.** `mcp/managed-settings.json` renders `"allowManagedMcpServersOnly": false`.
+Anthropic calls this the soft allowlist: "Allowlist entries from every settings scope
+combine", and with the flag off "users can broaden your allowlist from any settings file"
+(`code.claude.com/docs/en/managed-mcp.md`, read 2026-12-11). A project adds an
+`allowedMcpServers` entry to `.claude/settings.json` or `.claude/settings.local.json`.
+The value is written out, not omitted, and `tests/mcp-policy.sh` fails on `true` and on a
+missing key, so the render states the decision.
+
+**What is given up.** The allowlist is no longer a boundary. Any settings file Claude Code
+reads can add an entry, including the `.claude/settings.json` of a cloned repository, which
+can therefore allow whatever its own `.mcp.json` defines. ADR-060 rejected this for that
+reason and the reason still holds; the operator accepts it. Nothing here validates a
+project's entry, so the pinning rule (ADR-006) binds only the catalogue and the local file.
+
+**What is kept.**
+
+- The catalogue is still the reviewed baseline, and a server that no entry anywhere matches
+  still does not load: `claude mcp add` of an unlisted server is still refused.
+- `serverName` is still rejected in the catalogue and the local file. It would also do
+  nothing in a project: the managed list has `serverCommand` and `serverUrl` entries, and
+  the same page says a name match counts for a stdio server "only when the allowlist
+  contains no `serverCommand` entries", and likewise for remote servers and `serverUrl`.
+  So a project entry has to name the exact command or URL.
+- A `deniedMcpServers` entry in managed or user settings blocks a server whatever allows it.
+- The machine-local file and its drop-in remain, for a server wanted in every project on
+  one machine. `policy verify` still fails on any other drop-in.
+
+**Not verified.** That project-scope entries merge as the page says has been read, not
+observed; the acceptance check is in `TASKS.md`. setup-dev-linux-wsl (its ADR-028) and
+setup-dev-win (its ADR-035) made the same change on the same day, so the three renders still
+agree. The Windows change was written on the Mac, where its Pester gate cannot run.

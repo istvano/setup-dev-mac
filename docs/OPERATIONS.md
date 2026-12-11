@@ -903,6 +903,33 @@ claude mcp list
 claude mcp add --transport http probe https://example.com/mcp
 ```
 
+### Project servers
+
+A project allows its own MCP server from its own settings (ADR-061). The managed
+allowlist is a soft one, so Claude Code merges the project's entries into it. No `sudo`
+and no `policy apply` is involved. In the project:
+
+1. Define the server in `.mcp.json` as usual.
+2. Add a matching entry under `allowedMcpServers` in `.claude/settings.json`, or in
+   `.claude/settings.local.json` when the command holds a path that differs per machine:
+
+   ```json
+   {
+     "allowedMcpServers": [
+       { "serverCommand": ["/path/to/server", "serve", "--workspace", "/path/to/project"] }
+     ]
+   }
+   ```
+
+The entry must be `serverCommand` (the exact command and every argument, in order) or
+`serverUrl`. A `serverName` entry does nothing here: the managed list has command and URL
+entries, and once it does Claude Code matches stdio servers by command only and remote
+servers by URL only (managed-mcp docs, read 2026-12-11).
+
+Nothing in this repository validates a project's entry, so pin a resolver spec there
+yourself. Read the `allowedMcpServers` block of a repository you did not write before
+you start a session in it: that file can now allow any server its `.mcp.json` defines.
+
 ### Machine-local servers
 
 A project server that names a private host or a machine path does not belong in the
@@ -1055,8 +1082,8 @@ thv list                           # shows each server and its URL
 `--permission-profile none` grants nothing by default; widen only what a
 specific server demonstrably needs.
 
-Order matters. `allowManagedMcpServersOnly` is true, so a server that is not on
-the allowlist will not load even after ToolHive registers it:
+Order matters. A server that no allowlist entry matches will not load even after
+ToolHive registers it:
 
 ```bash
 # 1. add the URL http://127.0.0.1:8123/mcp to mcp-local.json (or the catalogue)

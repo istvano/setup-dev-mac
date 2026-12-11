@@ -22,9 +22,16 @@ execution. See ADR-029.
 
 ## The rules this file follows
 
-`allowManagedMcpServersOnly` makes the allowlist authoritative: allowlists in
-user, project and local settings are ignored. Denylists still merge from every
-source, so a server can always be blocked, never unblocked.
+`allowManagedMcpServersOnly` is `false`, written out (ADR-061). The allowlist is a
+soft one: Claude Code merges `allowedMcpServers` entries from user, project and local
+settings into it, which is how a project allows its own server (see
+[Operations](../docs/OPERATIONS.md#project-servers)). The cost is stated in the ADR:
+any settings file Claude Code reads can widen the list, so this file is the reviewed
+baseline, not a boundary. A `deniedMcpServers` entry in managed or user settings still
+blocks a server whatever allows it.
+
+The rules below are checked for this file and for the machine-local file. Nothing
+checks an entry a project adds in its own settings.
 
 **Use `serverCommand` or `serverUrl` only.** `serverName` is not a security
 control — it is a label the user assigns, so any server can be called `github`.
@@ -108,9 +115,9 @@ The full workflow, including inspection and pinning, is in
 [Operations](../docs/OPERATIONS.md#mcp-servers). In short: inspect it, pin it,
 add it to `catalogue.json` (or the local file), apply the policy, then point the client at it.
 
-Apply the policy *before* registering the client. `allowManagedMcpServersOnly`
-means a server absent from the allowlist will not load even once the client is
-configured to use it.
+Apply the policy *before* registering the client. A server that no allowlist entry
+matches (here, in the local file or in a settings file) will not load even once the
+client is configured to use it.
 
 ## toolhive.lock
 

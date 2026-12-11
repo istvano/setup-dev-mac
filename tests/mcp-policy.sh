@@ -34,10 +34,12 @@ with open(path) as handle:
 
 errors = []
 
-# Without this the allowlist merges with user, project and local settings, so
-# any of them could widen it. The file would enforce nothing.
-if policy.get("allowManagedMcpServersOnly") is not True:
-    errors.append("allowManagedMcpServersOnly must be true, or the allowlist is advisory")
+# ADR-061: the allowlist is deliberately a soft one. Entries in user, project and local
+# settings merge into it, which is how a project allows its own server. The value must be
+# written out as false: true would contradict the decision and silently block every
+# project entry, and a missing key leaves the choice unstated.
+if policy.get("allowManagedMcpServersOnly") is not False:
+    errors.append("allowManagedMcpServersOnly must be false, written out (ADR-061)")
 
 allowed = policy.get("allowedMcpServers")
 if not isinstance(allowed, list):
@@ -119,7 +121,7 @@ trap 'rm -f "$fixture"' EXIT
 # stayed unexercised by a fixture that still looked comprehensive.
 cat >"$fixture" <<'JSON'
 {
-  "allowManagedMcpServersOnly": true,
+  "allowManagedMcpServersOnly": false,
   "allowedMcpServers": [
     { "serverName": "github" },
     { "serverUrl": "http://example.com/mcp" },
@@ -142,7 +144,7 @@ fi
 # reasons, so it cannot show that this rule fires: each of these has exactly one defect, and
 # a pass would mean a `*` in a non-loopback serverUrl is accepted.
 for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
-  printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "%s"}], "deniedMcpServers": []}\n' \
+  printf '{"allowManagedMcpServersOnly": false, "allowedMcpServers": [{"serverUrl": "%s"}], "deniedMcpServers": []}\n' \
     "$bad_url" >"$fixture"
   if wildcard_err="$(run_validator "$fixture" 2>&1 >/dev/null)"; then
     echo "The MCP validator accepted a wildcard serverUrl: $bad_url" >&2
@@ -155,8 +157,24 @@ for bad_url in 'https://*.atlassian.com/*' 'https://mcp.atlassian.com/*'; do
   }
 done
 
+# The soft-allowlist rule (ADR-061), one defect each: the flag set to true, and the flag
+# missing. Either would pass every entry check above, so only this shows the rule fires.
+for flag in '"allowManagedMcpServersOnly": true, ' ''; do
+  printf '{%s"allowedMcpServers": [{"serverUrl": "https://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' \
+    "$flag" >"$fixture"
+  if flag_err="$(run_validator "$fixture" 2>&1 >/dev/null)"; then
+    echo "The MCP validator accepted a policy whose allowManagedMcpServersOnly is not false: {$flag...}" >&2
+    exit 1
+  fi
+  grep -qF 'allowManagedMcpServersOnly must be false' <<<"$flag_err" || {
+    echo "The MCP validator rejected the flag fixture, but not for the flag:" >&2
+    echo "$flag_err" >&2
+    exit 1
+  }
+done
+
 # The plaintext-http rule, one defect: an http URL on the real host, nothing else wrong.
-printf '{"allowManagedMcpServersOnly": true, "allowedMcpServers": [{"serverUrl": "http://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' >"$fixture"
+printf '{"allowManagedMcpServersOnly": false, "allowedMcpServers": [{"serverUrl": "http://mcp.atlassian.com/v2/mcp"}], "deniedMcpServers": []}\n' >"$fixture"
 if http_err="$(run_validator "$fixture" 2>&1 >/dev/null)"; then
   echo "The MCP validator accepted a plaintext http serverUrl." >&2
   exit 1
@@ -306,7 +324,7 @@ CASES = [
 def policy_errors(key, value):
     """The policy validator's stderr when it refuses, None when it accepts."""
     with open(fixture, "w") as handle:
-        json.dump({"allowManagedMcpServersOnly": True, "allowedMcpServers": [{key: value}],
+        json.dump({"allowManagedMcpServersOnly": False, "allowedMcpServers": [{key: value}],
                    "deniedMcpServers": []}, handle)
     err = io.StringIO()
     saved, sys.argv = sys.argv, ["-c", fixture, lib]

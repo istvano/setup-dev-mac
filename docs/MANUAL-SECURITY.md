@@ -329,7 +329,7 @@ hold, because this repository cannot.
 `/Library/Application Support/ClaudeCode/managed-settings.json` and governs the Claude
 Code CLI, IDE extensions and the Agent SDK. The desktop app's Code tab is Claude Code,
 but it supplies and locks its own sessions' MCP servers from claude.ai organisation
-settings, so `allowManagedMcpServersOnly` does not constrain it. There is no documented
+settings, so the managed allowlist does not constrain it. There is no documented
 local policy file for the first-party app — the MDM and configuration-file keys belong
 to "Claude Desktop on 3P" on Bedrock, Vertex and Foundry, which is not what the
 `claude` cask installs. See ADR-048.

@@ -246,7 +246,7 @@ cmp -s "$DROPIN" "$TMP/dropin.before" || fail 'a refused staged drop-in replaced
 [[ "$(cat "$MANAGED")" == edited ]] || fail 'the managed file was installed although the drop-in was refused'
 "$MCP" policy apply >/dev/null
 
-# Any other drop-in can widen the allowlist or turn allowManagedMcpServersOnly off, so verify
+# Any other drop-in can widen the allowlist or change allowManagedMcpServersOnly, so verify
 # fails on one and names it.
 reset_policy
 "$MCP" policy apply >/dev/null

@@ -525,9 +525,14 @@ kept as the record of what was wrong and how it was verified.
 The approved catalogue and container isolation are in place (ADR-029). What
 remains cannot be settled from documentation alone.
 
-- [ ] Verify `allowManagedMcpServersOnly` is a key Claude Code actually honours.
-      The entire control rests on it, `mcp/README.md` notes that an unrecognised
-      key risks the file being rejected, and it could not be confirmed offline.
+- [ ] Accept the soft allowlist (ADR-061) on this machine: after `policy apply`, a
+      project server allowed only by a `serverCommand` entry in that project's
+      `.claude/settings.local.json` loads, the same server without the entry does not,
+      and `claude mcp add --transport http probe https://example.com/mcp` is still
+      refused.
+- [ ] Run `pwsh -File script\test.ps1 -RequireLinters` in setup-dev-win on Windows: its
+      soft-allowlist change (its ADR-035) was written on the Mac and its gate has not run.
+      Then apply the policy on Windows and in the `dev` distro.
 - [ ] Confirm whether Codex and opencode expose any allowlist or policy
       mechanism for MCP servers. Neither could be verified from their published
       documentation, so both are currently reviewed by hand rather than

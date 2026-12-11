@@ -111,7 +111,7 @@ prepare_dropin() {
 }
 
 # Any drop-in other than ours, named; dotfiles too. Claude Code merges every *.json there, so
-# one can widen the allowlist or turn allowManagedMcpServersOnly off.
+# one can widen the allowlist or change allowManagedMcpServersOnly.
 OTHER_DROPINS=""
 find_other_dropins() {
   OTHER_DROPINS=""
