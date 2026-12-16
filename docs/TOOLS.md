@@ -87,7 +87,7 @@ Installed by `./bootstrap install` with no `--profiles` argument.
 | `restic` | Client-side encrypted, deduplicating, verifiable backup repositories. | formula |
 | `rclone` | Transport to the off-site object-storage backend restic writes to. | formula |
 
-### `kubernetes` — 13 package(s)
+### `kubernetes` — 14 package(s)
 
 | Tool | What it is for | Kind |
 |---|---|---|
@@ -98,6 +98,7 @@ Installed by `./bootstrap install` with no `--profiles` argument.
 | `stern` | Concurrent host-side log tailing across Kubernetes pods. | formula |
 | `k3d` | Runs k3s clusters in containers on the selected runtime. | formula |
 | `kind` | Runs upstream Kubernetes clusters, for managed-cloud parity. | formula |
+| `tilt` | Rebuilds and redeploys a project to a local cluster on each file change. | formula |
 | `kubeconform` | Validates manifests against Kubernetes schemas without cluster access. | formula |
 | `krew` | Plugin manager for kubectl. | formula |
 | `argocd` | CLI for Argo CD: app sync, diff and rollback against remote clusters. | formula |
@@ -306,8 +307,8 @@ Chosen instead of the defaults above, never alongside them.
 
 | | Packages |
 |---|---|
-| Default selection | 70 |
-| Everything declared | 129 |
+| Default selection | 71 |
+| Everything declared | 130 |
 
 Language runtimes are not here: Node, Go, Java, Rust and pnpm come from mise
 and Python from uv, so they are declared in `chezmoi/dot_config/mise/`

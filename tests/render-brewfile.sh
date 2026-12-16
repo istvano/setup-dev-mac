@@ -124,9 +124,13 @@ refute_match '^brew "(grype|osv-scanner|trufflehog|syft|dive)"' "$TMP/Brewfile"
 #                  fresh identity, which makes existing SOPS files unreadable.
 #   obsidian       moved out of productivity-extra so a new Mac has it on day one.
 #
-# So the NEXT addition fails this test, and that is the mechanism working rather than an
-# obstacle to route around. Raising the number again is an ADR, and the argument has to be
-# about what belongs on the host by default — not about making room.
+# So the NEXT addition failed this test, and that was the mechanism working. It was tilt,
+# and ADR-062 raised the ceiling to 75 for it: the kubernetes inner loop is what the machine
+# is for (ADR-038), and the operator chose headroom of four over a ceiling of 71. The default
+# is now 71. Those four slots are not a quota to fill: each entry still needs a purpose
+# comment, a placement and an ADR-022 conflict check. Raising the number again is an ADR,
+# and the argument has to be about what belongs on the host by default — not about making
+# room.
 #
 # Previously raised from 50 to 55 by ADR-037, and worth recording WHY, because that
 # number moved in the opposite direction to the thing it is a proxy for.
@@ -141,8 +145,8 @@ refute_match '^brew "(grype|osv-scanner|trufflehog|syft|dive)"' "$TMP/Brewfile"
 # The ceiling still earns its place as a brake on casual additions. It just cannot be
 # read as a security metric on its own.
 default_count="$(grep -E -c '^(brew|cask) "' "$TMP/Brewfile")"
-((default_count <= 70)) || {
-  echo "Default Brewfile exceeds 70 entries: $default_count" >&2
+((default_count <= 75)) || {
+  echo "Default Brewfile exceeds 75 entries: $default_count" >&2
   exit 1
 }
 

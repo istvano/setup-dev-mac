@@ -405,6 +405,11 @@ real hardware yet.
 - [ ] Create a k3d cluster against the substrate and confirm the shared registry
       avoids a re-pull: create a second cluster and check images come from the
       registry rather than the network. That is the claim the registry exists for.
+- [ ] Run `tilt up` against that k3d cluster with a small project (ADR-062). Confirm
+      that Tilt pushes images to the shared registry it finds through the
+      `local-registry-hosting` ConfigMap, without a `default_registry()` call in the
+      Tiltfile, that the UI listens on loopback only (`lsof -iTCP:10350 -sTCP:LISTEN`), and
+      that `tilt down` removes what it applied.
 - [ ] Decide whether `docker-buildx` and `docker-compose` belong in
       `runtime-colima.Brewfile` or in a shared fragment. OrbStack bundles its own
       compose, so selecting orbstack currently gets no buildx from this repository.

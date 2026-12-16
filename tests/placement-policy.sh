@@ -436,8 +436,8 @@ refute_match 'defaults to .--runtime none.' \
 
 # The package count README quotes has to track the ceiling, because it is the number a
 # reader uses to judge whether an addition is reasonable. It said 68 while the real default
-# was 70 — at the ceiling, with no headroom.
-assert_match 'install 70 packages with zsh, or 69 with fish' "$ROOT/README.md"
+# was 70 — at the ceiling, with no headroom. ADR-062 added tilt and raised the ceiling to 75.
+assert_match 'install 71 packages with zsh, or 70 with fish' "$ROOT/README.md"
 
 # CI is not Linux-only: validate.yml has a macos-latest job that also runs ./bootstrap plan.
 refute_match 'CI remains Linux-only' "$ROOT/README.md"
@@ -676,6 +676,9 @@ fi
   exit 1
 }
 assert_match '^export HOMEBREW_NO_ANALYTICS=1$' "$ROOT/chezmoi/dot_zshrc.tmpl"
+# Tilt is in the default profile (ADR-062). Its specific variable is asserted, not left to
+# DO_NOT_TRACK, which ADR-046 forbids treating as a substitute even though Tilt reads it.
+assert_match '^export TILT_DISABLE_ANALYTICS=1$' "$ROOT/chezmoi/dot_zshrc.tmpl"
 
 # ADR-046, hook 31: the tools it configures are not Homebrew packages.
 #
