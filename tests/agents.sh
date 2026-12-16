@@ -23,7 +23,7 @@ root_size="$(wc -c <"$ROOT/AGENTS.md" | tr -d ' ')"
 }
 
 while IFS= read -r skill; do
-  head -n 1 "$skill" | grep -qx -- '---'
+  grep -qx -- '---' <<<"$(head -n 1 "$skill")"
   grep -q '^name: [a-z0-9-][a-z0-9-]*$' "$skill"
   grep -q '^description: .\+' "$skill"
 done < <(find "$ROOT/.agents/skills" -type f -name SKILL.md | sort)

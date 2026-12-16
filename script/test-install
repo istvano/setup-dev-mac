@@ -348,7 +348,7 @@ unknown. This is a failure, not a pass: check the VM is running and reachable wi
   printf '%s\n' "$status_output"
 
   # `^R` in either status column: a run_onchange script that never executed.
-  if printf '%s\n' "$status_output" | grep -qE '^.?R'; then
+  if grep -qE '^.?R' <<<"$status_output"; then
     printf '%s\n' "$status_output" | grep -E '^.?R' >&2
     die 'chezmoi left run_onchange hooks pending, so the install did not finish.'
   fi

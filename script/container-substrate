@@ -309,8 +309,7 @@ registry_container() {
   #
   # -E, not BRE with `\|`: alternation via backslash-pipe is a GNU extension and
   # macOS ships BSD grep. The repository targets the BSD userland (ADR-033).
-  docker ps -a --format '{{ .Names }}' 2>/dev/null |
-    grep -qxE "k3d-$REGISTRY|$REGISTRY"
+  grep -qxE "k3d-$REGISTRY|$REGISTRY" <<<"$(docker ps -a --format '{{ .Names }}' 2>/dev/null)"
 }
 
 # The name the registry container ACTUALLY has, out of the two spellings accepted above.
