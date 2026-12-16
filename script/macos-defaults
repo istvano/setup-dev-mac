@@ -205,7 +205,7 @@ valid_sections() {
 # validate_profiles all along; --section was the one free-text filter with no check.
 validate_section() {
   [[ -n "$SECTION_FILTER" ]] || return 0
-  if ! valid_sections | sort -u | grep -qxF -- "$SECTION_FILTER"; then
+  if ! grep -qxF -- "$SECTION_FILTER" <<<"$(valid_sections)"; then
     die "Unknown section: $SECTION_FILTER
 Valid sections: $(valid_sections | sort -u | tr '\n' ' ')"
   fi
@@ -301,7 +301,7 @@ action_screenshot_dir_verify() { [[ -d "$HOME/Pictures/Screenshots" ]]; }
 action_guest_account_describe() { printf 'sudo sysadminctl -guestAccount off'; }
 action_guest_account_apply() { sudo sysadminctl -guestAccount off 2>/dev/null; }
 action_guest_account_verify() {
-  sysadminctl -guestAccount status 2>&1 | grep -qi 'disabled'
+  grep -qi 'disabled' <<<"$(sysadminctl -guestAccount status 2>&1)"
 }
 
 # name|section|needs_sudo

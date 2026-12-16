@@ -57,7 +57,7 @@ others="$(
     grep -v -x -F "$INSTALLER" || true
 )"
 for file in $others; do
-  if code_lines "$file" | grep -q -E 'softwareupdate[^#]*--install-rosetta'; then
+  if grep -q -E 'softwareupdate[^#]*--install-rosetta' <<<"$(code_lines "$file")"; then
     fail "$file installs Rosetta itself; only script/install-rosetta may (ADR-054)."
   fi
 done
