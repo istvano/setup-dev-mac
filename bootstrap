@@ -307,7 +307,7 @@ ensure_xcode_clt() {
 decline_homebrew_analytics() {
   command_exists brew || return 0
   # `brew analytics state` prints "InfluxDB analytics are disabled." when it is off.
-  if brew analytics state 2>/dev/null | grep -q 'InfluxDB analytics are disabled'; then
+  if grep -q 'InfluxDB analytics are disabled' <<<"$(brew analytics state 2>/dev/null)"; then
     return 0
   fi
   log "Declining Homebrew analytics for this machine (ADR-046)."
