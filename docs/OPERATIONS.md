@@ -1404,6 +1404,29 @@ Diff before sync, always. `argocd app sync` against the wrong context is the
 failure mode these tools exist to prevent, and `kubectx` makes the current
 context cheap to check.
 
+**The inner loop is Tilt** (ADR-062). The `Tiltfile` belongs to the project, like its
+`k3d.yaml`; this repository installs only the binary.
+
+```bash
+kubectx k3d-<project>    # Tilt deploys to the CURRENT context, so set it first
+tilt up                  # watch, rebuild, redeploy; UI at http://localhost:10350
+tilt down                # remove what tilt up applied
+```
+
+- **Context.** Tilt refuses to deploy to a context it does not recognise as local unless
+  the Tiltfile calls `allow_k8s_contexts()`. Do not add a remote context there to save a
+  step. That guard is the only thing between `tilt up` and a shared cluster.
+- **Loopback.** The UI and every port-forward bind `localhost` by default. Do not pass
+  `--host 0.0.0.0` or set `TILT_HOST`: the UI can trigger rebuilds and shows logs that
+  may contain secrets.
+- **A Tiltfile is code.** It is Starlark, and `local()` runs arbitrary shell commands, so
+  read a cloned project's Tiltfile before `tilt up`, as you would read its Makefile.
+  `load('ext://…')` fetches extension code from `github.com/tilt-dev/tilt-extensions` at
+  run time, with no ref unless the Tiltfile sets one. To pin it, use
+  `v1alpha1.extension_repo(name='default', url=..., ref=<tag or commit>)`.
+- **Telemetry** is off: both shells set `TILT_DISABLE_ANALYTICS=1` (ADR-046), and that
+  overrides a Tiltfile's `analytics_settings()`.
+
 Commit secrets only as SealedSecrets:
 
 ```bash
@@ -1506,12 +1529,13 @@ runtimes belong to mise and never to a Brewfile, and ADR-022 allows one tool per
 job in the default profile. Check whether something installed already covers the
 use case before adding a second.
 
-**The default selection is full.** ADR-013 caps it at 70 entries and it currently
-sits at exactly 70, so adding anything to `core`, `dev`, `security`,
-`productivity`, `backup` or `kubernetes` fails `./script/test` immediately with
-`Default Brewfile exceeds 70 entries: 71`. That brake is the intended behaviour,
+**The default selection is capped.** ADR-013 caps it, ADR-062 set the cap at 75, and
+it sits at 71. The four free slots are not a quota: an addition to `core`, `dev`,
+`security`, `productivity`, `backup` or `kubernetes` still needs the full placement
+argument, and the fifth fails `./script/test` with
+`Default Brewfile exceeds 75 entries: 76`. That brake is the intended behaviour,
 not an obstacle to route around: every default entry is software that runs on the
-host on every machine. Three ways forward, in order of preference —
+host on every machine. When it is reached, three ways forward, in order of preference —
 
 1. Put it in an opt-in fragment instead. Nothing is capped there, and most tools
    do not need to be on every machine.

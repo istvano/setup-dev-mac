@@ -121,7 +121,7 @@ runs it, and it never accepts Apple's licence on the operator's behalf.
 
 ## ADR-013: Keep the default profile small and specialist capabilities opt-in
 
-**Status:** accepted, amended by ADR-038.
+**Status:** accepted, amended by ADR-038 and ADR-062 (the ceiling).
 
 ADR-038 moves `kubernetes` out of the specialist list and into the default set: this
 workstation exists for Docker and Kubernetes development, so a default that cannot do
@@ -2273,6 +2273,7 @@ mechanism.
 | gcloud | reports only if you opted in at install | an installer question answered once is not a decision anyone remembers; hook 31 |
 | aider | analytics are opt-in and it prompts | `--analytics-disable` answers before it asks, inside an interactive session; hook 31 |
 | Claude Code | OTel export is opt-in via `CLAUDE_CODE_ENABLE_TELEMETRY` | left unset, which is the off state |
+| Tilt | since 0.38.0, nothing is reported unless `TILT_ANALYTICS_URL` is set; before that, the web UI asked for an opt-in | `TILT_DISABLE_ANALYTICS=1` in both shells, read in `internal/analytics/env.go` and documented to override a Tiltfile's `analytics_settings()`; added with Tilt by ADR-062 |
 
 Pinning a default is not redundant. A default is the vendor's choice and can be
 changed in a release; a written setting is ours and changes when we change it.
@@ -3180,3 +3181,63 @@ project's entry, so the pinning rule (ADR-006) binds only the catalogue and the 
 observed; the acceptance check is in `TASKS.md`. setup-dev-linux-wsl (its ADR-028) and
 setup-dev-win (its ADR-035) made the same change on the same day, so the three renders still
 agree. The Windows change was written on the Mac, where its Pester gate cannot run.
+
+## ADR-062: Tilt is the Kubernetes inner loop; the default ceiling rises to 75
+
+**Status:** accepted, 2026-12-16, at the operator's request. Amends ADR-013's ceiling a
+third time, after ADR-037 (55) and ADR-038 (70).
+
+**Why.** The `kubernetes` profile could create a cluster (k3d, kind), inspect it (k9s,
+stern) and render and ship manifests (helm, kustomize, helmfile, argocd). It could not
+close the loop that runs dozens of times an hour: edit, rebuild the image, redeploy, read
+the logs. Without a tool for that, each project writes its own shell loop around
+`docker build`, `k3d image import` and `kubectl rollout restart`.
+
+**Decision.** `brew "tilt"` joins `profiles/kubernetes.Brewfile`. It comes from
+homebrew/core, is Apache-2.0 and has no Homebrew dependencies. ADR-026 checks were run on
+2026-12-16: 0.38.0 was released 2026-12-05, releases have come roughly monthly through
+2026, and several humans have meaningful commit counts.
+
+**Placement: host.** Tilt watches the project tree on the host filesystem, which the
+placement matrix assigns to the host, and it drives `docker` and `kubectl` against the
+local cluster. A containerised Tilt would need the Docker socket, the kubeconfig and a
+read-write source mount. The security invariants refuse all three to a general-purpose
+container. The Tiltfile and the cluster definition belong to the project. This repository
+installs only the binary, the same line ADR-037 draws for `k3d.yaml`.
+
+**Conflicts (ADR-022).** Nothing installed does this job. `docker compose watch` covers
+Compose and stops there. Skaffold, DevSpace and Garden overlap Tilt and are not installed;
+adding one of them later would be the drift ADR-022 forbids.
+
+**Security posture, checked in source rather than assumed:**
+
+- The web UI and every port-forward bind `localhost` by default (`defaultWebHost` in
+  `internal/cli/flags.go`). `--host` and `TILT_HOST` widen this, and the runbook says not
+  to use them.
+- Tilt deploys only to contexts it recognises as dev clusters (`IsDevCluster` in the
+  vendored `clusterid` package: `k3d-*`, `kind-*`, Colima, OrbStack, Rancher Desktop and
+  others). Any other context fails with "Stop! … might be production" unless the
+  Tiltfile calls `allow_k8s_contexts`. This repository adds no such call.
+- Telemetry is pinned off with `TILT_DISABLE_ANALYTICS=1` in both shells. See the
+  ADR-046 table.
+- **A Tiltfile is code, and that is the trust boundary to keep in mind.** It is Starlark
+  whose `local()` runs shell commands, and `load('ext://…')` fetches extension code from
+  `github.com/tilt-dev/tilt-extensions` at run time, unpinned unless the project passes a
+  `ref`. This is remote code execution that a project opts into, in the same category as a
+  Makefile that curls a script. It is not something this repository runs: nothing here
+  invokes `tilt up`. The runbook tells the operator to read a cloned project's Tiltfile
+  first, and to pin extensions with `v1alpha1.extension_repo(..., ref=...)`.
+
+**The ceiling.** The default selection was exactly 70, so this addition failed
+`tests/render-brewfile.sh`, as intended. The operator chose 75 over 71. A ceiling of 71
+would have kept the "next addition fails" property, at the cost of an ADR for every
+single entry. At 75 there are four free slots, which is enough room that the brake does
+not become paperwork. Each of those four still needs a purpose comment, a placement, a
+conflict check and, where relevant, a telemetry entry; the cap limits how many there can
+be and does not excuse any of those checks. The default is now 71 with zsh and 70 with
+fish.
+
+**Not verified.** No cluster ran when this was written, because the M1 Pro build machine
+cannot nest a container runtime inside the test VM. That `tilt up` works against a k3d
+cluster on the substrate, and that Tilt finds the shared registry by itself through the
+`local-registry-hosting` ConfigMap, are tracked in `TASKS.md`.

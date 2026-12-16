@@ -16,6 +16,13 @@ brew "stern"   # Concurrent host-side log tailing across Kubernetes pods.
 # reason to keep both rather than drift.
 brew "k3d"         # Runs k3s clusters in containers on the selected runtime.
 brew "kind"        # Runs upstream Kubernetes clusters, for managed-cloud parity.
+# The inner loop against those clusters (ADR-062). Host, not container: it watches the
+# project tree on the host filesystem and drives docker and kubectl, so a container would
+# need the Docker socket, the kubeconfig and a source mount — three things this repository
+# refuses a general-purpose container. Its web UI binds localhost by default. Nothing else
+# installed covers it: `docker compose watch` stops at Compose, and Skaffold, DevSpace and
+# Garden are not installed, so one tool per job holds (ADR-022).
+brew "tilt"        # Rebuilds and redeploys a project to a local cluster on each file change.
 brew "kubeconform" # Validates manifests against Kubernetes schemas without cluster access.
 brew "krew"        # Plugin manager for kubectl.
 

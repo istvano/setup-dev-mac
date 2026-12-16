@@ -140,9 +140,9 @@ Host packages are defined by composable Brewfile fragments:
 - `paid`: non-alternative paid additions
 
 The default profiles are `core,dev,security,productivity,backup,kubernetes`, which
-install 70 packages with zsh, or 69 with fish — which is the ceiling
-`tests/render-brewfile.sh` enforces, with no headroom left, so the next addition has to
-argue for raising it (ADR-013). Kubernetes is in the default because
+install 71 packages with zsh, or 70 with fish, against a ceiling of 75 that
+`tests/render-brewfile.sh` enforces. The ceiling is a brake, not a quota: raising it
+again needs an ADR (ADR-013, ADR-062). Kubernetes is in the default because
 this workstation exists for Docker and Kubernetes development, so a default that
 cannot do it is incomplete rather than lean (ADR-038). The default carries one tool per job (ADR-022) and no language
 runtime from Homebrew: Node, Go, pnpm, Rust, Python and the JVM set — three JDKs (Temurin 25 default) plus Maven,
