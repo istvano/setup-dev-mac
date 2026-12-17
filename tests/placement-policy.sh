@@ -755,6 +755,20 @@ assert_match 'analytics off' "$ROOT/bootstrap"
 # that does not run cannot fail.
 assert_match 'CHEZMOI_VERSION' "$ROOT/script/update-report"
 
+# GitHub lookups are authenticated when a token exists. Unauthenticated, the 60-an-hour
+# limit made every check read "Could not reach", which on 2026-12-17 hid ToolHive, tart
+# and OpenHands pins 36, 8 and 40 releases behind. One helper makes every call, and the
+# token reaches curl through a process substitution, never as an argument in argv.
+assert_match '^github_api[(][)] [{]' "$ROOT/script/update-report"
+assert_match 'gh auth token' "$ROOT/script/update-report"
+assert_match '-H @<[(]printf .Authorization: Bearer' "$ROOT/script/update-report"
+[[ "$(grep -c 'https://api.github.com/' "$ROOT/script/update-report")" == 3 ]] || {
+  echo 'script/update-report: an api.github.com call bypasses github_api.' >&2
+  exit 1
+}
+refute_match 'Authorization: Bearer [$]' "$ROOT/script/update-report"
+refute_match 'mise latest "[$]tool"' "$ROOT/script/update-report"
+
 # And the pin itself must carry a version AND a digest. The workflow checks above
 # only refuse @latest and curl-pipe-shell, so a version with no checksum — or a
 # checksum quietly deleted — would have passed all of them.

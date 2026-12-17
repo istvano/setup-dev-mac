@@ -23,6 +23,6 @@
 # `tart_<version>_checksums.txt`, and replace the digest with the value from
 # THAT FILE. Verify against the upstream checksums rather than computing them
 # from whatever the download happened to return.
-version=2.35.0
-sha256=60c4df330c83f68f39fa0ab4d58d07c3d0728546f26280d607041cb5a0fea7df
+version=2.43.0
+sha256=5816bc7d7c292bea1255a0f6a394d3765b07fe776ed899cf8e8de4459a2c1411
 team_id=9M2P8L4D89

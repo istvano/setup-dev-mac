@@ -1295,7 +1295,7 @@ Confirm the bind after starting it:
 
 ```bash
 lsof -nP -iTCP:8000 -sTCP:LISTEN   # 127.0.0.1 only, never *:8000
-lsof -nP -iTCP:8002 -sTCP:LISTEN   # empty: noVNC is exposed by the image, not published
+lsof -nP -iTCP:8002 -sTCP:LISTEN   # empty: no VNC console (removed from the image in 1.54.0)
 ```
 
 `script/update-report` reports when a newer OpenHands release exists. Bumping means
@@ -1451,11 +1451,18 @@ version this repository pins by hand:
 
 | Section | Covers | Compared against |
 |---|---|---|
-| Pinned tools outside Homebrew | ToolHive, OpenHands | GitHub releases |
+| Pinned tools outside Homebrew | ToolHive, tart, OpenHands | GitHub releases |
 | Pinned runtimes (mise) | the mise `[tools]` pins | `mise latest`, plus go.dev, nodejs.org and Adoptium |
 | Pinned packages | the six MCP servers, the Cline CLI, aider | npm and PyPI |
 | Pinned CI toolchain | shfmt, actionlint, gitleaks, chezmoi | the Go module proxy |
 | Pinned GitHub Actions | the SHA-pinned `uses:` lines | the GitHub releases and tags API |
+
+GitHub lookups use your token when there is one: `GITHUB_TOKEN`, or else `gh`'s login. It
+is sent only to `api.github.com`, never on a command line, and to mise only for
+`mise latest`. Without one, GitHub allows 60 lookups an hour from your address, and the
+report alone can use them up; past that, every GitHub check says "Could not reach", which
+is the rate limit and not the network. Log in with `gh auth login` before trusting a run
+that says it.
 
 Three runtimes are compared against something other than "the newest release",
 because that is not what their pin means:

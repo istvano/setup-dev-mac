@@ -41,6 +41,40 @@ firewall="$(jq -er '.firewall' <<<"$selection")"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/workstation-update.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
+
+# GitHub's API allows 60 unauthenticated requests an hour per address, and this report
+# alone makes most of them once mise's own lookups are counted. Past the limit every
+# check below said "Could not reach", which reads like a network fault and says nothing
+# about the pin: on 2026-12-17 it hid ToolHive 36 releases behind, tart 8 and OpenHands
+# 40. So use the operator's token when there is one: GITHUB_TOKEN if set, otherwise gh's
+# login. It is sent only to api.github.com, through a process substitution so it never
+# appears in a process listing, and handed to mise only for its own `mise latest`.
+github_token="${GITHUB_TOKEN:-}"
+if [[ -z "$github_token" ]] && command_exists gh; then
+  github_token="$(gh auth token 2>/dev/null || true)"
+fi
+if [[ -z "$github_token" ]]; then
+  log 'No GitHub token (set GITHUB_TOKEN, or run gh auth login): GitHub lookups are unauthenticated,'
+  log 'limited to 60 an hour, and "Could not reach" below may mean that limit, not the network.'
+fi
+
+# github_api PATH: GET https://api.github.com/PATH, authenticated when a token exists.
+github_api() {
+  if [[ -n "$github_token" ]]; then
+    curl -fsS --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$github_token") \
+      "https://api.github.com/$1"
+  else
+    curl -fsS --max-time 20 "https://api.github.com/$1"
+  fi
+}
+
+mise_latest() {
+  if [[ -n "$github_token" ]]; then
+    GITHUB_TOKEN="$github_token" mise latest "$1"
+  else
+    mise latest "$1"
+  fi
+}
 brewfile="$tmp_dir/Brewfile"
 
 "$ROOT/script/render-brewfile" \
@@ -112,7 +146,7 @@ while IFS='|' read -r lock_path name repo followup; do
   lock="$ROOT/$lock_path"
   [[ -f "$lock" ]] || continue
   pinned="$(grep -E '^version=' "$lock" | cut -d= -f2)"
-  latest="$(curl -fsS --max-time 20 "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null |
+  latest="$(github_api "repos/$repo/releases/latest" 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name","").lstrip("v"))' 2>/dev/null || true)"
   if [[ -z "$latest" ]]; then
     warn "Could not reach the $name release API; pinned version is $pinned."
@@ -166,7 +200,7 @@ else
   #
   # The other five are ordinary "track the newest line" pins and mise answers them well.
   while IFS=$'\t' read -r tool pinned; do
-    latest_version="$(mise latest "$tool" 2>/dev/null || true)"
+    latest_version="$(mise_latest "$tool" 2>/dev/null || true)"
     if [[ -z "$latest_version" ]]; then
       warn "Could not ask mise for the latest $tool; pinned version is $pinned."
     elif [[ "$latest_version" == "$pinned"* ]]; then
@@ -403,8 +437,7 @@ chezmoi_pinned="$(grep -oE '^[[:space:]]*CHEZMOI_VERSION=[0-9][^[:space:]]*' \
 if [[ -z "$chezmoi_pinned" ]]; then
   warn 'No CHEZMOI_VERSION found in validate.yml; the CI chezmoi pin is unchecked.'
 else
-  chezmoi_latest="$(curl -fsS --max-time 20 \
-    'https://api.github.com/repos/twpayne/chezmoi/releases/latest' 2>/dev/null |
+  chezmoi_latest="$(github_api 'repos/twpayne/chezmoi/releases/latest' 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name","").lstrip("v"))' 2>/dev/null || true)"
   if [[ -z "$chezmoi_latest" ]]; then
     warn "Could not reach the chezmoi release API; pinned version is $chezmoi_pinned."
@@ -436,7 +469,7 @@ echo '== Pinned GitHub Actions =='
 # A comment saying "# v7.0.1" beside a SHA that is not v7.0.1 is worse than no comment:
 # review reads the comment, CI runs the SHA, and nothing else compares them.
 while IFS=$'\t' read -r repo sha version; do
-  tag_sha="$(curl -fsS --max-time 20 "https://api.github.com/repos/$repo/git/ref/tags/$version" 2>/dev/null |
+  tag_sha="$(github_api "repos/$repo/git/ref/tags/$version" 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin).get("object",{}).get("sha",""))' 2>/dev/null || true)"
   if [[ -z "$tag_sha" ]]; then
     warn "Could not resolve $repo@$version; pinned SHA is ${sha:0:12}."
@@ -445,7 +478,7 @@ while IFS=$'\t' read -r repo sha version; do
     log 'The comment and the SHA disagree. Trust the SHA and correct the comment,'
     log 'or repin deliberately — do not assume the comment is the true one.'
   else
-    latest="$(curl -fsS --max-time 20 "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null |
+    latest="$(github_api "repos/$repo/releases/latest" 2>/dev/null |
       python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)"
     if [[ -z "$latest" ]]; then
       warn "Could not reach the $repo release API; pinned version is $version."

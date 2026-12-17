@@ -45,7 +45,7 @@ jobs:
           # answers metadata for both spellings, so the mistake survived a check
           # that only resolved the version; `go install` validates the declared
           # path and refused it. Follow the go.mod, not the browser URL.
-          go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
+          go install mvdan.cc/sh/v3/cmd/shfmt@v3.15.0
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
           echo "$HOME/go/bin" >>"$GITHUB_PATH"
@@ -60,8 +60,8 @@ jobs:
           # already use for the same problem, and it is a stronger guarantee than
           # the `sh -c "$(curl ...)"` this replaced: that fetched whatever the web
           # server served, unpinned and unverified.
-          CHEZMOI_VERSION=2.72.0
-          CHEZMOI_SHA256=0d6665b96c527d57fdc562bf19e808f80f48c2d977062c03e3e65c6b09eafbce
+          CHEZMOI_VERSION=2.75.0
+          CHEZMOI_SHA256=b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84
           curl -fsSL -o /tmp/chezmoi.tar.gz \
             "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/chezmoi_${CHEZMOI_VERSION}_linux_amd64.tar.gz"
           echo "${CHEZMOI_SHA256}  /tmp/chezmoi.tar.gz" | sha256sum -c -

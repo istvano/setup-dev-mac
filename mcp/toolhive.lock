@@ -18,5 +18,5 @@
 # value published in the release's own toolhive_<version>_checksums.txt. Verify
 # against those upstream checksums rather than computing them from whatever the
 # download happened to return.
-version=0.44.0
-darwin_arm64=d7274af3d38fd1ddf088ee783411403a9a901d18aa9d3d340c835981dd6daf5e
+version=0.80.0
+darwin_arm64=9758f3135840c16688ea059dbed843936658483546f84866449e9b3b2a9ca063
