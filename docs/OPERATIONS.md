@@ -285,7 +285,7 @@ generates in a named volume.
 # compose.yaml — a project service, owned by the project (ADR-010)
 services:
   api:
-    image: node:24-alpine
+    image: node:26-alpine
     working_dir: /app
     volumes:
       # Source: bind-mounted, because you edit it on the host.

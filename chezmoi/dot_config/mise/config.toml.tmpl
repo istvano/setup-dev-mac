@@ -8,7 +8,9 @@ idiomatic_version_file_enable_tools = ["node", "python", "java", "go"]
 # image tags and the MCP policy raises about @latest. Bumping one is a reviewed
 # edit to this file. See ADR-030.
 [tools]
-node = "24"
+# Node tracks the active LTS line. 26 ("Lithium") became it; 24 is in maintenance LTS.
+# script/update-report compares this pin with the active LTS, not the newest release.
+node = "26"
 # Go supports the two most recent majors and nothing older. 1.25 sat here until
 # 1.27 shipped, at which point it stopped receiving security fixes — silently,
 # because nothing checked it. script/update-report now does.
@@ -17,17 +19,21 @@ node = "24"
 # the smaller step from what projects were building against. It falls out of
 # support when 1.28 ships, which is the point to move again.
 go = "1.26"
-# pnpm 10 was a full major behind. 11 changes global-install and lockfile
-# behaviour, so a project that has not been opened since is worth a check.
-pnpm = "11"
+# pnpm 12 rejects an unknown key in pnpm-workspace.yaml when the project pins a pnpm
+# version (ERR_PNPM_UNRECOGNIZED_WORKSPACE_SETTINGS) and warns otherwise, so an old
+# typo now surfaces. Its new globalShims let a globally installed `node` follow a
+# project's pin by downloading one: never `pnpm add -g node`, because mise owns Node.
+pnpm = "12"
 # Python was listed in idiomatic_version_file_enable_tools above but never in [tools], so
 # mise honoured a .python-version and installed nothing — `python3` resolved to Apple's
 # system build, which is not a runtime anyone chose. uv stays the project-level tool for
 # dependencies and virtualenvs; this pins the interpreter underneath it.
 #
-# 3.14 does not disturb aider, which requires <3.13 and gets its own CPython 3.12
-# from uv rather than from here (ADR-044). Nothing else depends on 3.13.
-python = "3.14"
+# 3.15 makes UTF-8 the default encoding everywhere (PEP 686), so open() without an
+# encoding no longer follows the locale; PYTHONUTF8=0 restores the old behaviour. It
+# does not disturb aider, which requires <3.13 and gets its own CPython 3.12 from uv
+# rather than from here (ADR-044).
+python = "3.15"
 # The JVM ecosystem, all of it, from the same manager that owns every other language.
 #
 # SDKMAN is the usual answer here and was considered. It is not in homebrew-core, so
