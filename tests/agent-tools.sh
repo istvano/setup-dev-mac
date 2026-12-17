@@ -72,9 +72,9 @@ while IFS= read -r line; do
     fail "$AGENT: published port does not bind 127.0.0.1: $line"
 done < <(grep -nE -- '(--publish|[^-]-p)[[:space:]]+[0-9]' "$code" || true)
 
-# noVNC stays unpublished. The image exposes 8002 and the launcher deliberately does
-# not map it; asserting the absence keeps that a decision rather than something a
-# future edit can add without noticing what it opens.
+# noVNC stays unpublished. 1.54.0 no longer exposes 8002; earlier images did, and the
+# launcher deliberately never mapped it. The absence is still asserted, so a VNC console
+# remains a decision rather than something a future edit can add without noticing.
 refute_match '8002' "$code"
 
 # And no tag-form reference anywhere in the code. Upstream's quickstart uses one, so a

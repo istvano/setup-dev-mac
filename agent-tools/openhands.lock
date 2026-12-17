@@ -29,5 +29,5 @@
 # Verify against what the registry reports for the tag you reviewed, not against
 # whatever a local `docker pull` happened to fetch.
 image=ghcr.io/openhands/agent-canvas
-version=1.14.0
-digest=sha256:fe0891ff55113a2c837de070c775055feeb149f3dec98149565ae1e8617c48af
+version=1.54.0
+digest=sha256:c7ef232b8084c18e211969e050ea32c5345312c65291731330b2845bda7054c4

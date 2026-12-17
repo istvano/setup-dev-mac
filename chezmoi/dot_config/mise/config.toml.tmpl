@@ -44,9 +44,9 @@ python = "3.14"
 # machines resolve the same default JDK (ADR-056, which reverses the 21-first order that
 # ADR-042 set).
 java = ["temurin-25", "temurin-21", "temurin-17"]
-maven = "3.9"
+maven = "3.10"
 gradle = "9"
-kotlin = "2.4"
+kotlin = "2.5"
 # mise manages Rust by driving rustup and installing rustup itself when absent,
 # so Homebrew does not also install one. See ADR-021.
 rust = "stable"
@@ -75,5 +75,5 @@ rust = "stable"
 # @cline/llms pulls ollama-ai-provider-v2. That is an API CLIENT, not the Ollama
 # runtime, so ADR-025 is intact — recorded here because profiles/AGENTS.md warns
 # that the placement test matches literal tokens and cannot see a bundled engine.
-"npm:cline" = "3.0.55"
+"npm:cline" = "3.0.77"
 {{- end }}
