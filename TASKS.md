@@ -405,11 +405,14 @@ real hardware yet.
 - [ ] Create a k3d cluster against the substrate and confirm the shared registry
       avoids a re-pull: create a second cluster and check images come from the
       registry rather than the network. That is the claim the registry exists for.
-- [ ] Run `tilt up` against that k3d cluster with a small project (ADR-062). Confirm
-      that Tilt pushes images to the shared registry it finds through the
-      `local-registry-hosting` ConfigMap, without a `default_registry()` call in the
-      Tiltfile, that the UI listens on loopback only (`lsof -iTCP:10350 -sTCP:LISTEN`), and
-      that `tilt down` removes what it applied.
+- [ ] Finish the Tilt acceptance (ADR-062). Verified 2026-12-16 on the M5 Max with
+      evolve2's k3d cluster: the UI listens on `127.0.0.1:10350` only; Tilt identifies the
+      cluster as `k3d` and reads the registry from the `local-registry-hosting` ConfigMap
+      (`tilt get cluster default`) with no `default_registry()` in the Tiltfile; all nine
+      resources reach `ok`. Still open: (a) a `docker_build` whose image Tilt actually
+      pushes through that registry (evolve2 has none yet), (b) `tilt down` removing what
+      it applied, and (c) the same against a cluster on the substrate's shared registry,
+      rather than a project-owned one.
 - [ ] Decide whether `docker-buildx` and `docker-compose` belong in
       `runtime-colima.Brewfile` or in a shared fragment. OrbStack bundles its own
       compose, so selecting orbstack currently gets no buildx from this repository.
@@ -563,7 +566,8 @@ remains cannot be settled from documentation alone.
 - [ ] Initialise the restic repository and run a restore drill. `backup` is now
       part of the default selection, so the tooling installs; the repository
       itself still does not exist.
-- [ ] Enable FileVault and store the recovery key offline.
+- [ ] Store the FileVault recovery key offline. FileVault itself is on on the M5 Max
+      (`fdesetup status`, 2026-12-16).
 - [ ] Configure encrypted Time Machine alongside the restic repository.
 - [ ] Configure `granted` for the accounts in use before running cloud scans.
 - [ ] **Manual:** give Terminal.app a colour scheme, or decide deliberately not to.
