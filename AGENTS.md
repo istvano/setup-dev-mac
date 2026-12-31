@@ -35,8 +35,9 @@ These are deliberate defaults, not placeholders:
   by driving rustup; uv for Python. Homebrew installs no language runtime.
 - Repository scripts and validation do not invoke Ruby. Homebrew Bundle may use
   Homebrew's own bundled Ruby internally.
-- Local AI baseline: MLX as a project-local Python dependency. LM Studio is the
-  only permitted local inference runtime and is opt-in via `local-llm` (ADR-025).
+- Local AI baseline: MLX as a project-local Python dependency. Two local inference
+  applications are permitted and no others, each opt-in: LM Studio via `local-llm`
+  (ADR-025) and Comfy Desktop via `local-media` (ADR-063).
 - VS Code extensions are declared in `vscode/extensions.list` with exact pinned
   versions, roots only; nothing is uninstalled automatically (ADR-032).
 - Nerd Fonts come from homebrew/cask, never from the upstream installer script.

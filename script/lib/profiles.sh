@@ -13,6 +13,7 @@ VALID_PROFILES=(
   security-scan
   backup
   local-llm
+  local-media
   lab
   docs
   fonts

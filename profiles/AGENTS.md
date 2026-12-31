@@ -32,7 +32,9 @@ These files define software installed directly on macOS.
   Monitoring, Full Disk Access or a driver extension must state that in its
   purpose comment.
 - Do not add Ollama, llama.cpp, PyTorch or Open WebUI to the initial baseline.
-  Local inference lives in the opt-in `local-llm` profile only (ADR-025); note
+  Local inference lives in two opt-in profiles only: `local-llm` (LM Studio,
+  ADR-025) and `local-media` (Comfy Desktop, ADR-063). Comfy Desktop bundles its
+  own PyTorch; that is the recorded exception, not a precedent. Note
   that the placement test matches literal tokens and cannot detect a bundled
   engine, so apply this rule by reading, not by trusting the check.
 - Do not add a language runtime. Node, Go, Java, Rust and pnpm are declared in

@@ -399,3 +399,17 @@ this is an *account* setting and syncs to every device, so a rebuilt machine inh
 whatever the account already says rather than a fresh default — it is worth confirming
 once rather than assuming the install set it. Usage diagnostics are a separate channel
 with no documented control; ADR-046 records that rather than claiming otherwise.
+
+## 14. Comfy Desktop: decline usage metrics
+
+Only when the `local-media` profile is selected (ADR-063).
+
+1. On first launch, onboarding asks whether to send usage metrics. Decline.
+2. Afterwards the switch is in the app's settings. Its setting id in upstream source is
+   `Comfy-Desktop.SendStatistics`; the label shown in the app is not recorded here
+   because it has not been seen. Confirm it is off.
+3. Leave the server's listen address at `127.0.0.1`, and do not set `COMFY_HOST` in
+   the environment: upstream source reads it as an override.
+
+Upstream states that with the switch off nothing is sent. That is their statement and
+has not been observed here; `TASKS.md` tracks the check.

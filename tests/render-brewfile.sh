@@ -67,6 +67,8 @@ refute_match '^brew "(nmap|cosign|step)"' "$TMP/Brewfile"
 
 # Local inference is opt-in only (ADR-025).
 refute_match '^cask "lm-studio"' "$TMP/Brewfile"
+# So is the media generator, in its own profile (ADR-063).
+refute_match '^cask "comfy"' "$TMP/Brewfile"
 
 # Lab virtualisation, authoring and MCP tooling stay opt-in (ADR-027).
 #
@@ -151,7 +153,7 @@ default_count="$(grep -E -c '^(brew|cask) "' "$TMP/Brewfile")"
 }
 
 "$ROOT/script/render-brewfile" \
-  --profiles core,dev,security,security-extra,security-scan,backup,local-llm,lab,docs,mcp,cloud,cloud-aws,cloud-azure,cloud-gcp,kubernetes,data,productivity,productivity-extra,paid \
+  --profiles core,dev,security,security-extra,security-scan,backup,local-llm,local-media,lab,docs,mcp,cloud,cloud-aws,cloud-azure,cloud-gcp,kubernetes,data,productivity,productivity-extra,paid \
   --runtime orbstack \
   --password-manager 1password \
   --firewall little-snitch \
@@ -173,6 +175,14 @@ grep -q 'brew "nmap"' "$TMP/optional.Brewfile"
 grep -q 'brew "sops"' "$TMP/optional.Brewfile"
 grep -q 'brew "cosign"' "$TMP/optional.Brewfile"
 grep -q 'cask "lm-studio"' "$TMP/optional.Brewfile"
+grep -q 'cask "comfy"' "$TMP/optional.Brewfile"
+
+# local-media and local-llm are independent: selecting one must not bring the other.
+"$ROOT/script/render-brewfile" --profiles core,local-media \
+  --output "$TMP/media.Brewfile" >/dev/null
+grep -q 'cask "comfy"' "$TMP/media.Brewfile"
+refute_match '^cask "lm-studio"' "$TMP/media.Brewfile"
+
 grep -q 'brew "lima"' "$TMP/optional.Brewfile"
 grep -q 'cask "utm"' "$TMP/optional.Brewfile"
 grep -q 'brew "ansible"' "$TMP/optional.Brewfile"
