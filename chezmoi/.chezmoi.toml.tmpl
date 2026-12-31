@@ -4,7 +4,7 @@
 {{- $gitSigningKey := promptStringOnce . "gitSigningKey" "Signing key: GPG key ID, or SSH public key for the ssh method (empty to disable)" "" -}}
 {{- $workGitDir := promptStringOnce . "workGitDir" "Directory holding work repositories" "~/work" -}}
 {{- $workGitEmail := promptStringOnce . "workGitEmail" "Git user.email inside that directory (empty to disable the split)" "" -}}
-{{- $profileChoices := list "core" "dev" "security" "security-extra" "security-scan" "backup" "local-llm" "lab" "docs" "fonts" "mcp" "cloud" "cloud-aws" "cloud-azure" "cloud-gcp" "kubernetes" "data" "productivity" "productivity-extra" "paid" -}}
+{{- $profileChoices := list "core" "dev" "security" "security-extra" "security-scan" "backup" "local-llm" "local-media" "lab" "docs" "fonts" "mcp" "cloud" "cloud-aws" "cloud-azure" "cloud-gcp" "kubernetes" "data" "productivity" "productivity-extra" "paid" -}}
 {{- $profiles := promptMultichoiceOnce . "profiles" "Workstation profiles" $profileChoices (list "core" "dev" "security" "productivity" "backup" "kubernetes") -}}
 {{- $shell := promptChoiceOnce . "shell" "Interactive shell (fish does not change the account login shell)" (list "zsh" "fish") "zsh" -}}
 {{- $runtime := promptChoiceOnce . "runtime" "Container runtime" (list "colima" "rancher" "orbstack" "none") "colima" -}}

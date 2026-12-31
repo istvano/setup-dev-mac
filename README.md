@@ -134,7 +134,9 @@ Host packages are defined by composable Brewfile fragments:
 - `docs`: d2, pandoc and draw.io for diagrams and stakeholder documents
 - `fonts`: Nerd Fonts, including the symbols-only font usable as a fallback
 - `mcp`: the official MCP inspector, for reviewing a server before trusting it
-- `local-llm`: LM Studio, the one permitted local inference runtime (ADR-025)
+- `local-llm`: LM Studio, the permitted local LLM runtime (ADR-025)
+- `local-media`: Comfy Desktop (ComfyUI), for local image, video and animation
+  generation (ADR-063)
 - `productivity-extra`: optional browsers, VPN and RDP clients, media, Slack, the
   Claude and ChatGPT desktop apps and desktop utilities
 - `paid`: non-alternative paid additions
@@ -164,11 +166,13 @@ use them. Development servers must bind to loopback and must not be presented as
 production-safe. There is no `huggingface-cli` formula; install the CLI as an
 isolated uv tool with `uv tool install "huggingface_hub[cli]"`.
 
-LM Studio is the one permitted local inference runtime, in the opt-in
-`local-llm` profile. It self-updates outside `brew upgrade`, its server must stay
-on loopback, and the model weights are the trust surface rather than the app.
-See [Operations](docs/OPERATIONS.md#local-ai-models) and
-[ADR-025](docs/DECISIONS.md).
+Two local inference applications are permitted, each in its own opt-in profile:
+LM Studio in `local-llm` and Comfy Desktop (ComfyUI) in `local-media`. Both
+self-update outside `brew upgrade`, both servers must stay on loopback, and the
+model weights are a trust surface. ComfyUI's custom nodes are arbitrary Python
+and need reading before installing. See
+[Operations](docs/OPERATIONS.md#local-ai-models), [ADR-025](docs/DECISIONS.md)
+and [ADR-063](docs/DECISIONS.md).
 
 ## AI coding agents
 

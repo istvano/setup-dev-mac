@@ -689,6 +689,30 @@ verified from a Linux workstation and are therefore not yet proven.
       correct its purpose comment if that differs from Microphone, Camera and Screen
       Recording.
 
+## ComfyUI follow-up (ADR-063)
+
+- [ ] With `local-media` installed and Comfy Desktop running, confirm the server binds
+      `127.0.0.1` only (`lsof -nP -iTCP -sTCP:LISTEN`) and record the observed port in
+      ADR-063. The `127.0.0.1:8000` there is read from upstream source, not observed.
+      Do it once with OpenHands running, which already holds 8000, and record where
+      ComfyUI lands. Find out where `COMFY_HOST` is read from.
+- [ ] Confirm the telemetry row in ADR-046: that onboarding asks before sending
+      anything, that the settings switch exists under the name
+      `docs/MANUAL-SECURITY.md` section 14 gives, and that an idle app with metrics
+      declined opens no connection to a metrics or crash-report host.
+- [ ] Record whether Comfy Desktop adds anything to `PATH` or to a shell rc file. If it
+      does, handle it in both shell templates the way `~/.lmstudio/bin` is.
+- [ ] Record where the app keeps models and outputs, and add those paths to the restic
+      excludes in `docs/OPERATIONS.md` beside `~/.lmstudio`.
+- [ ] Record which text-to-video and video-to-video models run acceptably on each Mac.
+      This is a capacity fact that differs between the 32 GB build machine and the
+      128 GB target, so write it per machine.
+- [ ] `comfy-cli` and driving ComfyUI from Claude were postponed by the operator on
+      2026-12-31. Each needs a placement decision: `comfy-cli` is a GPL-3.0 PyPI tool
+      that would go in as a pinned uv tool, and whether it can queue workflows against
+      the Desktop app's server is unverified. An MCP server would need a catalogue
+      entry under ADR-029.
+
 ## Pin hygiene
 
 - [ ] Merge Dependabot's pull requests, or repin by hand — but do not leave them

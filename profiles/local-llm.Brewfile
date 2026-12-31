@@ -1,6 +1,6 @@
 # Local inference runtime. Opt-in and deliberately not part of the default set.
 #
-# This profile is the documented exception to the "no local LLM runtime in the
+# This profile is the first documented exception (local-media is the second) to the "no local LLM runtime in the
 # baseline" rule in profiles/AGENTS.md: LM Studio bundles llama.cpp and MLX
 # engines. See ADR-025 for the reasoning and the operating constraints.
 #

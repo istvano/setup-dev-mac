@@ -173,6 +173,12 @@ Selected explicitly with `--profiles`. Nothing here is installed by default.
 |---|---|---|
 | `lm-studio` | GUI for discovering, downloading and running local LLMs via llama.cpp and MLX. | cask |
 
+### `local-media` — 1 package(s)
+
+| Tool | What it is for | Kind |
+|---|---|---|
+| `comfy` | Node-based generator for image, video and audio using local diffusion models. | cask |
+
 ### `lab` — 3 package(s)
 
 | Tool | What it is for | Kind |
@@ -308,7 +314,7 @@ Chosen instead of the defaults above, never alongside them.
 | | Packages |
 |---|---|
 | Default selection | 71 |
-| Everything declared | 130 |
+| Everything declared | 131 |
 
 Language runtimes are not here: Node, Go, Java, Rust and pnpm come from mise
 and Python from uv, so they are declared in `chezmoi/dot_config/mise/`

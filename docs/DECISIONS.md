@@ -380,7 +380,8 @@ presence, such as the outbound firewall or the display manager.
 
 ## ADR-025: Permit one local inference runtime, in an opt-in profile
 
-**Status:** accepted
+**Status:** accepted. ADR-063 later permits a second application, for media, in its
+own opt-in profile; this decision's reasoning is unchanged.
 
 `profiles/AGENTS.md` excludes Ollama, llama.cpp, PyTorch and Open WebUI from the
 baseline. LM Studio bundles llama.cpp and MLX engines, so it falls under that
@@ -2272,6 +2273,7 @@ mechanism.
 | Go | telemetry is `local`: collected, not uploaded | `go telemetry off` declines collection entirely; hook 31 |
 | gcloud | reports only if you opted in at install | an installer question answered once is not a decision anyone remembers; hook 31 |
 | aider | analytics are opt-in and it prompts | `--analytics-disable` answers before it asks, inside an interactive session; hook 31 |
+| Comfy Desktop | UNVERIFIED on an installed app. Upstream's README says usage metrics are an opt-in question at onboarding; crash reports are gated in source on the same setting (ADR-063) | decline at onboarding; setting id `Comfy-Desktop.SendStatistics` in source, UI label unseen — MANUAL, see `TASKS.md` |
 | Claude Code | OTel export is opt-in via `CLAUDE_CODE_ENABLE_TELEMETRY` | left unset, which is the off state |
 | Tilt | since 0.38.0, nothing is reported unless `TILT_ANALYTICS_URL` is set; before that, the web UI asked for an opt-in | `TILT_DISABLE_ANALYTICS=1` in both shells, read in `internal/analytics/env.go` and documented to override a Tiltfile's `analytics_settings()`; added with Tilt by ADR-062 |
 
@@ -3241,3 +3243,77 @@ fish.
 cannot nest a container runtime inside the test VM. That `tilt up` works against a k3d
 cluster on the substrate, and that Tilt finds the shared registry by itself through the
 `local-registry-hosting` ConfigMap, are tracked in `TASKS.md`.
+
+## ADR-063: A second local inference application, for media, in its own opt-in profile
+
+**Status:** accepted
+
+ADR-025 permits one local inference runtime, LM Studio. This decision permits a second
+application, Comfy Desktop (ComfyUI), in a new opt-in `local-media` profile. The default
+selection is unchanged.
+
+**Why.** The operator makes video and animation — text to video, video to video — for
+business presentations, chess explanation videos and training material. That is
+diffusion-model work on the GPU, which LM Studio does not do. The execution boundary is
+the macOS host for the reason MLX is on the host: a Linux container on macOS has no
+access to the Apple GPU, so containerising this would remove the capability it exists for.
+
+**ADR-025's reasoning carries over.** That exclusion was never about local inference
+being unwanted. It was about a model runtime becoming an always-present, self-updating
+part of the baseline. An opt-in profile preserves that here exactly as it does there.
+
+**A separate profile, not a second line in `local-llm`.** ComfyUI is not an LLM runtime,
+and the two are selected independently: `tests/render-brewfile.sh` renders
+`core,local-media` and refutes `lm-studio` in the result. The name avoids the bare `ai`
+token that `tests/placement-policy.sh` refuses under ADR-004.
+
+**What it shares with LM Studio:**
+
+- It self-updates. The cask carries `auto_updates`, so new code arrives without
+  `brew upgrade` and never appears in `./script/update-report`.
+- Its server must remain on loopback. Upstream's `DEFAULT_SERVER_ARGS` in
+  `src/constants.ts` of `Comfy-Org/desktop` is `listen: '127.0.0.1'`, `port: '8000'`.
+  That is read from source, not observed on a running app; the observation is tracked
+  in `TASKS.md`. The ComfyUI API is unauthenticated and can queue arbitrary workflows,
+  so a non-loopback listen address would be a real exposure. Two things follow from the
+  same source file, `src/main-process/comfyDesktopApp.ts`. The port is a starting point:
+  `findAvailablePort` scans up to 1000 above it, and `script/ai-agent` already publishes
+  OpenHands on `127.0.0.1:8000`, so the two collide and ComfyUI moves. And the listen
+  address has two inputs besides the default: the `Comfy.Server.LaunchArgs` setting and
+  a `COMFY_HOST` override whose origin was not traced. A non-loopback bind can therefore
+  come from outside the settings screen.
+- The weights are a trust surface. safetensors is data; pickle-backed `.ckpt`, `.pt`
+  and `.bin` checkpoints execute code on load.
+
+**What is worse than LM Studio, and is accepted knowingly:**
+
+- Custom nodes are arbitrary Python fetched from GitHub and run with the user's
+  privileges. Upstream's default server arguments include `enable-manager`, so the node
+  manager is expected to be on; that too is read from source. Nothing in this
+  repository reviews a node; the operator does, before installing it.
+- The app bundles its own Python environment and PyTorch. `profiles/AGENTS.md` names
+  PyTorch in its exclusion, and the placement test matches literal tokens, so it cannot
+  see a bundled copy. This is the recorded exception. The repository creates and
+  maintains no Python environment for it, so ADR-004's rule that there is no shared
+  workstation AI environment built here still holds.
+
+**Telemetry (ADR-046).** Upstream's README states that usage metrics are an opt-in
+question at onboarding and can be turned off afterwards in settings; the source gates
+them on the `Comfy-Desktop.SendStatistics` setting. The row is in ADR-046's opt-in
+category and the clicks are in `docs/MANUAL-SECURITY.md` section 14. Not yet confirmed
+against the installed application; tracked in `TASKS.md`.
+
+**Licence.** Free: `Comfy-Org/desktop` is GPL-3.0, as is ComfyUI itself. Individual
+model weights carry their own licences, several of which restrict commercial use. That
+matters for business presentations and is the operator's check per model.
+
+**Not chosen.** A source install managed by `comfy-cli`: pinned and scriptable, but it
+is a PyTorch environment the operator maintains, and the operator asked for this to work
+like LM Studio. `comfy-cli` and driving ComfyUI from Claude are postponed, not rejected;
+they need their own placement decision. A container: loses the Apple GPU.
+
+**Not verified.** The app was not installed when this was written. The bind address and
+port on a running app, whether it adds anything to `PATH`, and which video models run
+acceptably on Apple silicon are all unobserved. The last is a capacity question as well:
+this is built on an M1 Pro with 32 GB and targets an M5 Max with 128 GB, and a video
+model that fits one will not necessarily fit the other.

@@ -1187,6 +1187,40 @@ Operating constraints, all of which differ from the rest of the workstation:
   safetensors. Avoid pickle-backed `.bin` checkpoints, which execute code when
   loaded. Model publishers are as much a supply-chain dependency as any package.
 
+### ComfyUI: opt-in `local-media` profile
+
+```bash
+./bootstrap plan --profiles core,dev,security,productivity,local-media
+```
+
+Comfy Desktop, for image, video and animation generation on the Apple GPU. It is
+independent of `local-llm`; select either or both. Operating constraints (ADR-063):
+
+- **It updates itself.** Same as LM Studio: outside `brew upgrade` and
+  `./script/update-report`. Read its release notes.
+- **Decline usage metrics at first launch.** Onboarding asks. The switch afterwards
+  is in the app's settings; see `docs/MANUAL-SECURITY.md` section 14.
+- **Keep the server on loopback.** Upstream source sets `127.0.0.1` and a starting
+  port of 8000; neither has been observed on a running app here. The API is
+  unauthenticated and can queue any workflow, so do not change the listen address
+  in the app's server settings, and do not set `COMFY_HOST`.
+- **The port is not fixed, and 8000 is taken.** `./script/ai-agent` publishes
+  OpenHands on `127.0.0.1:8000`. The app scans upward from its starting port, so
+  with OpenHands running it lands on 8001 or higher. Check by process, not port:
+  `lsof -nP -iTCP -sTCP:LISTEN` and read every row, because a `grep 8000` would
+  show Docker's loopback listener and look fine.
+- **The cask is arm64-only**, which both supported Macs satisfy.
+- **Read a custom node before installing it.** A node is arbitrary Python from
+  GitHub that runs as you. Install few, from maintainers you can name.
+- **Prefer safetensors.** Avoid pickle-backed `.ckpt`, `.pt` and `.bin` checkpoints.
+- **Check a model's licence before business use.** Several video models restrict
+  commercial use.
+- **It brings its own Python and PyTorch.** Nothing is added to mise, uv or the
+  host Python, and nothing here manages that environment.
+
+First launch asks where to keep models, inputs, outputs and custom nodes. Choose a
+directory outside `~/workspace` and outside any backed-up tree.
+
 ### Model storage and backup
 
 Weights are large and re-downloadable, so they do not belong in an off-site
